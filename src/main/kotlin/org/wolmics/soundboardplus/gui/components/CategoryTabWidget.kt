@@ -2,7 +2,34 @@ package org.wolmics.soundboardplus.gui.components
 
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
+import net.minecraft.util.Util
 import org.wolmics.soundboardplus.config.SoundData
+import org.wolmics.soundboardplus.gui.theme.ColorUtil.withAlpha
+import org.wolmics.soundboardplus.gui.theme.PanelRenderer
+import org.wolmics.soundboardplus.gui.theme.ThemeManager
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.roundToInt
+
+// Colors when a Category is selected as drop target
+private const val DRAG_VALID = 0xFF63E69A.toInt()
+private const val DRAG_VALID_TEXT = 0xFFE8FFF0.toInt()
+
+private const val TAB_PAD = 7   // horizontal padding inside each tab
+private const val TAB_GAP = 2
+
+// Wheel scrolling: distance per wheel notch
+private const val SCROLL_PIXELS_PER_NOTCH = 34f
+
+// How fast scrolling and sliding tabs catch up (exponential easing, ~50 ms time constant)
+private const val EASE_PER_MS = 0.02
+
+// Edge auto-scroll while a tab is being dragged: within this many pixels of either end of the
+// strip it starts scrolling by itself, faster the closer the cursor gets to the edge.
+private const val DRAG_EDGE_ZONE = 32f
+private const val DRAG_EDGE_MAX_SPEED = 0.6f // pixels per millisecond right at the edge
+
+private const val DRAG_THRESHOLD = 3
 
 class CategoryTabWidget(
     private val font: Font,
@@ -12,243 +39,289 @@ class CategoryTabWidget(
     private val getSelectedCategory: () -> String?,
     private val getDraggingSound: () -> SoundData?,
     private val getDragPosition: () -> Pair<Int, Int>,
+    private val onMoveCategory: (Int, Int) -> Unit,
 ) {
 
     sealed interface Action {
         data class SelectCategory(val category: String?) : Action
         object AddCategory : Action
-        // A click the tab bar fully handled itself (e.g. a page-arrow click) - callers
-        // still need to know the click was consumed even though there's nothing left to do.
-        object Handled : Action
     }
 
-    // Which page of tabs is currently shown, when tabs don't fit on one row
-    var currentPage: Int = 0
+    var scrollOffset: Float
+        get() = targetScroll
+        set(value) {
+            // Not clamped to maxScroll here: it is only known after the first render (e.g. right
+            // after the widget is rebuilt), and the strip is re-clamped once it has been measured.
+            scroll = value.coerceAtLeast(0f)
+            targetScroll = value.coerceAtLeast(0f)
+        }
 
-    private data class TabRect(val x: Int, val y: Int, val w: Int, val h: Int, val category: String?, val name: String)
+    private data class TabDef(val label: String, val action: Action)
+    private data class TabRect(val x: Int, val w: Int, val action: Action)
     private val tabRects = mutableListOf<TabRect>()
 
-    private var lastPageSwitchTime: Long = 0L
-    private val pageSwitchCooldown = 500L
-    private val pageArrowWidth = 14
+    // Where each tab is currently drawn, so a reorder can slide them instead of snapping.
+    private val animatedX = mutableMapOf<Action, Float>()
+
+    // Right-drag reorder state
+    private var reorderingCategory: String? = null
+    private var reorderTabX = 0f
+    private var reorderTabW = 0
+    private var reorderGrabOffset = 0f
+    private var reorderMoved = false
+
+    private var reorderEngaged = false
+
+    private var pressX = 0
+
+    val isReordering: Boolean get() = reorderingCategory != null
+
+    private var scroll = 0f
+    private var targetScroll = 0f
+    private var maxScroll = 0f
+    private var lastFrameTime = 0L
+
+    // Visible part of the strip, recorded on every render so wheel input can be scoped to it.
+    private var viewLeft = 0
+    private var viewRight = 0
+
+    private val textY get() = barY + (barHeight - 8) / 2
+
+    private fun labelOf(category: String) = category.replaceFirstChar { it.uppercase() }
+    private fun tabWidth(label: String) = font.width(label) + TAB_PAD * 2
 
     fun render(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, areaLeft: Int, areaRight: Int) {
         tabRects.clear()
+        viewLeft = areaLeft
+        viewRight = areaRight
 
-        data class TabDef(val label: String, val category: String?, val name: String)
         val defs = buildList {
-            add(TabDef("All", null, "category"))
-            for (catName in getCategories()) {
-                add(TabDef(catName.replaceFirstChar { it.uppercase() }, catName, "category"))
+            add(TabDef("All", Action.SelectCategory(null)))
+            for (category in getCategories()) {
+                add(TabDef(labelOf(category), Action.SelectCategory(category)))
             }
-            add(TabDef("＋", null, "categoryAdder"))
+            add(TabDef("+", Action.AddCategory))
         }
 
-        val selectedCategory = getSelectedCategory()
+        val selected = Action.SelectCategory(getSelectedCategory())
+        val dragged = reorderingCategory?.let { Action.SelectCategory(it) }
 
-        // Measure how much space every tab needs laid out back-to-back
-        val tabWidths = defs.map { font.width(it.label) + 12 }
-        val totalContentWidth = tabWidths.sum() + (defs.size - 1) * 4
+        val tabWidths = defs.map { tabWidth(it.label) }
+        val totalContentWidth = tabWidths.sum() + (defs.size - 1) * TAB_GAP
 
-        val needsPaging = totalContentWidth > (areaRight - areaLeft)
+        // How far the strip can travel before its last tab sits flush against the right edge
+        maxScroll = (totalContentWidth - (areaRight - areaLeft)).coerceAtLeast(0).toFloat()
+        targetScroll = targetScroll.coerceIn(0f, maxScroll)
+        scroll = scroll.coerceIn(0f, maxScroll)
+        val elapsed = animateScroll(mouseX)
 
-        if (!needsPaging) {
-            // Everything fits on one row -> no arrows, no page label, page stays at 0
-            currentPage = 0
-            var curX = areaLeft
-            for ((index, def) in defs.withIndex()) {
-                val active = def.name != "categoryAdder" && selectedCategory == def.category
-                curX = drawTab(graphics, def.label, curX, tabWidths[index], def.category, active, mouseX, mouseY, name = def.name)
-            }
-        } else {
-            // Reserve room on the right for both nav arrows and a "page X/Y" label
-            val labelReserve = font.width("00/00") + 10
-            val contentLeft = areaLeft + pageArrowWidth + 2
-            val contentRight = areaRight - pageArrowWidth - 2 - labelReserve
-            val availableWidth = contentRight - contentLeft
+        val scrollable = maxScroll > 0f
+        if (scrollable) graphics.enableScissor(areaLeft, barY, areaRight, barY + barHeight)
 
-            // Group tabs into pages
-            val pages = mutableListOf<List<Int>>()
-            var pageIndices = mutableListOf<Int>()
-            var curWidth = 0
-            for (i in defs.indices) {
-                val w = tabWidths[i]
-                when {
-                    pageIndices.isEmpty() -> {
-                        pageIndices.add(i)
-                        curWidth = w
-                    }
-                    curWidth + 4 + w <= availableWidth -> {
-                        pageIndices.add(i)
-                        curWidth += 4 + w
-                    }
-                    else -> {
-                        pages.add(pageIndices)
-                        pageIndices = mutableListOf(i)
-                        curWidth = w
-                    }
-                }
-            }
-            if (pageIndices.isNotEmpty()) pages.add(pageIndices)
+        // Tabs that disappeared (deleted category) don't need a stored position any more.
+        animatedX.keys.retainAll(defs.mapTo(mutableSetOf()) { it.action })
+        val ease = easeFactor(elapsed)
 
-            currentPage = currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+        // The dragged tab is drawn after the loop, so it floats above the ones sliding under it.
+        var draggedDef: TabDef? = null
 
-            var curX = contentLeft
-            for (i in pages.getOrElse(currentPage) { emptyList() }) {
-                val def = defs[i]
-                val active = def.name != "categoryAdder" && selectedCategory == def.category
-                curX = drawTab(graphics, def.label, curX, tabWidths[i], def.category, active, mouseX, mouseY, name = def.name)
+        val originX = areaLeft - scroll
+        var targetX = 0f
+
+        for ((index, def) in defs.withIndex()) {
+            val w = tabWidths[index]
+
+            if (def.action == dragged) {
+                // Follows the cursor exactly; the tabs it passes slide out of the way.
+                animatedX[def.action] = reorderTabX - originX
+                draggedDef = def
+            } else {
+                val x = approach(animatedX[def.action] ?: targetX, targetX, ease)
+                animatedX[def.action] = x
+                drawTab(graphics, def, (originX + x).roundToInt(), w, def.action == selected, mouseX, mouseY)
             }
 
-            drawPageArrow(graphics, areaLeft, "◀", currentPage > 0, mouseX, mouseY, "prevPage")
-            drawPageArrow(graphics, areaRight - pageArrowWidth, "▶", currentPage < pages.size - 1, mouseX, mouseY, "nextPage")
-
-            // "page X/Y" indicator
-            val pageLabel = "${currentPage + 1}/${pages.size}"
-            val labelX = contentRight + 4
-            val labelW = (areaRight - pageArrowWidth - 2) - labelX
-            graphics.text(
-                font, pageLabel,
-                labelX + (labelW - font.width(pageLabel)) / 2,
-                barY + (barHeight - font.lineHeight) / 2,
-                0xFFAAAAAA.toInt(), false
-            )
+            targetX += w + TAB_GAP
         }
 
-        // Page switching while a sound is being dragged over an arrow
-        if (getDraggingSound() != null) {
-            val (dragX, dragY) = getDragPosition()
-            val hoveredArrow = tabRects.firstOrNull { tab ->
-                (tab.name == "prevPage" || tab.name == "nextPage") &&
-                        dragX in tab.x until tab.x + tab.w &&
-                        dragY in tab.y until tab.y + tab.h
-            }
+        draggedDef?.let {
+            // The strip can slide under a held drag without the cursor moving, so the landing slot
+            // has to be re-checked here as well as on every mouse movement.
+            updateReorderTarget()
+            drawTab(graphics, it, reorderTabX.roundToInt(), reorderTabW, true, mouseX, mouseY, raised = true)
+        }
 
-            if (hoveredArrow != null && System.currentTimeMillis() - lastPageSwitchTime > pageSwitchCooldown) {
-                if (hoveredArrow.name == "prevPage") {
-                    currentPage = (currentPage - 1).coerceAtLeast(0)
-                } else if (hoveredArrow.name == "nextPage") {
-                    currentPage += 1
-                }
-                lastPageSwitchTime = System.currentTimeMillis()
-            }
+        if (scrollable) graphics.disableScissor()
+    }
+
+    fun mouseScrolled(mouseX: Int, mouseY: Int, verticalAmount: Double): Boolean {
+        if (maxScroll <= 0f) return false
+        if (mouseY < barY || mouseY >= barY + barHeight) return false
+        if (mouseX < viewLeft || mouseX >= viewRight) return false
+
+        // Wheel up (positive) reveals earlier tabs, wheel down reveals later ones.
+        targetScroll = (targetScroll - (verticalAmount * SCROLL_PIXELS_PER_NOTCH).toFloat())
+            .coerceIn(0f, maxScroll)
+        return true
+    }
+
+    private fun easeFactor(elapsed: Long) = (1.0 - exp(-EASE_PER_MS * elapsed)).toFloat()
+
+    private fun approach(current: Float, target: Float, ease: Float) =
+        if (abs(target - current) < 0.05f) target else current + (target - current) * ease
+
+    // Moves the drawn offset toward the target, one frame's worth at a time.
+    // Returns the frame time in milliseconds, which the tab slide easing reuses.
+    private fun animateScroll(mouseX: Int): Long {
+        val now = Util.getMillis()
+        val elapsed = if (lastFrameTime == 0L) 16L else (now - lastFrameTime).coerceIn(0L, 50L)
+        lastFrameTime = now
+
+        autoScrollAtEdge(mouseX, elapsed)
+
+        scroll = approach(scroll, targetScroll, easeFactor(elapsed))
+        return elapsed
+    }
+
+    // While a tab is dragged near either end of the strip, nudges the target offset along so the
+    // rest of the categories come into reach without the wheel. The further out the cursor is, the
+    // faster it goes, up to DRAG_EDGE_MAX_SPEED.
+    private fun autoScrollAtEdge(mouseX: Int, elapsed: Long) {
+        if (!reorderEngaged || maxScroll <= 0f) return
+
+        val direction = when {
+            mouseX < viewLeft + DRAG_EDGE_ZONE ->
+                -(((viewLeft + DRAG_EDGE_ZONE) - mouseX) / DRAG_EDGE_ZONE).coerceIn(0f, 1f)
+            mouseX > viewRight - DRAG_EDGE_ZONE ->
+                ((mouseX - (viewRight - DRAG_EDGE_ZONE)) / DRAG_EDGE_ZONE).coerceIn(0f, 1f)
+            else -> 0f
+        }
+        if (direction == 0f) return
+
+        targetScroll = (targetScroll + direction * DRAG_EDGE_MAX_SPEED * elapsed).coerceIn(0f, maxScroll)
+    }
+
+    private fun tabAt(x: Int, y: Int): TabRect? =
+        if (y !in barY until barY + barHeight) null
+        else tabRects.firstOrNull { x in it.x until it.x + it.w }
+
+    fun mouseClicked(x: Int, y: Int): Action? = tabAt(x, y)?.action
+
+    // The "All" tab or a category tab under the cursor (never the "+" adder).
+    fun categoryTabAt(x: Int, y: Int): Action.SelectCategory? = tabAt(x, y)?.action as? Action.SelectCategory
+
+    // ── Reordering (right-drag) ─────────────────────────────────────────────────
+
+    // Grabs the category tab under the cursor. Returns false when there is nothing to reorder.
+    fun mouseRightPressed(x: Int, y: Int): Boolean {
+        val category = categoryTabAt(x, y)?.category ?: return false
+        val relativeX = animatedX[Action.SelectCategory(category)] ?: return false
+
+        reorderingCategory = category
+        reorderTabW = tabWidth(labelOf(category))
+        reorderTabX = viewLeft - scroll + relativeX
+        reorderGrabOffset = x - reorderTabX
+        pressX = x
+        reorderMoved = false
+        reorderEngaged = false
+        return true
+    }
+
+    fun mouseDragged(x: Int, y: Int): Boolean {
+        if (reorderingCategory == null) return false
+        if (abs(x - pressX) > DRAG_THRESHOLD) reorderEngaged = true
+        if (!reorderEngaged) return true
+
+        reorderTabX = x - reorderGrabOffset
+        updateReorderTarget()
+        return true
+    }
+
+    // Moves the dragged category once its middle passes the middle of another tab.
+    private fun updateReorderTarget() {
+        val category = reorderingCategory ?: return
+        val categories = getCategories()
+        val from = categories.indexOf(category)
+        if (from < 0) return
+
+        val center = reorderTabX - (viewLeft - scroll) + reorderTabW / 2f
+        var x = (tabWidth("All") + TAB_GAP).toFloat()
+        // How many of the other categories the dragged tab has passed: that is its new index.
+        var to = 0
+        for (other in categories) {
+            val w = tabWidth(labelOf(other))
+            if (other != category && center > x + w / 2f) to++
+            x += w + TAB_GAP
+        }
+
+        if (to != from) {
+            onMoveCategory(from, to)
+            reorderMoved = true
         }
     }
 
-    fun mouseClicked(x: Int, y: Int): Action? {
-        for (tab in tabRects) {
-            if (x >= tab.x && x < tab.x + tab.w && y >= tab.y && y < tab.y + tab.h) {
-                return when (tab.name) {
-                    "categoryAdder" -> Action.AddCategory
-                    "prevPage" -> { currentPage = (currentPage - 1).coerceAtLeast(0); Action.Handled }
-                    "nextPage" -> { currentPage += 1; Action.Handled }
-                    else -> Action.SelectCategory(tab.category)
-                }
-            }
-        }
-        return null
+    // Ends the reorder. True when the order actually changed, so the caller can persist it.
+    fun mouseReleased(): Boolean {
+        val moved = reorderingCategory != null && reorderMoved
+        reorderingCategory = null
+        reorderMoved = false
+        reorderEngaged = false
+        return moved
     }
 
-    fun categoryTabAt(x: Int, y: Int): CategoryHit? {
-        val tab = tabRects.firstOrNull { it.name == "category" && x in it.x until it.x + it.w && y in it.y until it.y + it.h }
-        return tab?.let { CategoryHit(it.category) }
-    }
-
-    data class CategoryHit(val category: String?)
-
+    // Clipped to only the visible part of Tabs
     private fun isHovered(x: Int, w: Int, mouseX: Int, mouseY: Int): Boolean =
-        mouseX in x..(x + w) && mouseY in barY..(barY + barHeight)
+        mouseY in barY until barY + barHeight && mouseX in maxOf(x, viewLeft) until minOf(x + w, viewRight)
 
-    private fun drawBorderedBox(graphics: GuiGraphicsExtractor, x: Int, w: Int, bg: Int, border: Int) {
-        graphics.fill(x, barY, x + w, barY + barHeight, bg)
-        graphics.fill(x, barY, x + w, barY + 1, border)                     // top
-        graphics.fill(x, barY + barHeight - 1, x + w, barY + barHeight, border) // bottom
-        graphics.fill(x, barY, x + 1, barY + barHeight, border)               // left
-        graphics.fill(x + w - 1, barY, x + w, barY + barHeight, border)       // right
-    }
-
-    private fun drawPageArrow(
-        graphics: GuiGraphicsExtractor,
-        x: Int,
-        label: String,
-        enabled: Boolean,
-        mouseX: Int,
-        mouseY: Int,
-        tabName: String
-    ) {
-        val w = pageArrowWidth
-        val hovered = enabled && isHovered(x, w, mouseX, mouseY)
-
-        val bg = when {
-            !enabled -> 0xFF202020.toInt()
-            hovered  -> 0xFF404040.toInt()
-            else     -> 0xFF282828.toInt()
-        }
-        val border = if (enabled) 0xFF555555.toInt() else 0xFF333333.toInt()
-        val textCol = if (enabled) 0xFFAAAAAA.toInt() else 0xFF555555.toInt()
-
-        drawBorderedBox(graphics, x, w, bg, border)
-        graphics.text(
-            font, label,
-            x + (w - font.width(label)) / 2,
-            barY + (barHeight - font.lineHeight) / 2,
-            textCol, false
-        )
-
-        // Only register the arrow as clickable while it's actually usable
-        if (enabled) {
-            tabRects.add(TabRect(x, barY, w, barHeight, category = null, name = tabName))
-        }
+    // Registers a tab's visible part, so tabs scrolled out of view never react to clicks.
+    private fun registerTab(x: Int, w: Int, action: Action) {
+        val left = maxOf(x, viewLeft)
+        val right = minOf(x + w, viewRight)
+        if (right > left) tabRects.add(TabRect(left, right - left, action))
     }
 
     private fun drawTab(
         graphics: GuiGraphicsExtractor,
-        label: String,
+        def: TabDef,
         x: Int,
         w: Int,
-        category: String?,
         active: Boolean,
         mouseX: Int,
         mouseY: Int,
-        name: String = "category"
-    ): Int {
+        raised: Boolean = false
+    ) {
+        val theme = ThemeManager.current
         val hovered = isHovered(x, w, mouseX, mouseY)
 
         // During a drag, highlight the tab the ghost is hovering over
-        val draggingSound = getDraggingSound()
-        val isDragTarget = if (draggingSound != null && name != "categoryAdder") {
-            val (dragX, dragY) = getDragPosition()
-            dragX in x until x + w && dragY in barY until barY + barHeight
-        } else false
+        val isDragTarget = getDraggingSound() != null && def.action != Action.AddCategory &&
+            getDragPosition().let { (dragX, dragY) -> isHovered(x, w, dragX, dragY) }
 
-        val bg = when {
-            isDragTarget -> 0xFF245C3A.toInt()   // green tint — valid drop zone
-            active       -> 0xFF606060.toInt()
-            hovered      -> 0xFF404040.toInt()
-            else         -> 0xFF282828.toInt()
-        }
-        val border = when {
-            isDragTarget -> 0xFF63E69A.toInt()   // bright green border
-            active       -> 0xFFAAAAAA.toInt()
-            else         -> 0xFF555555.toInt()
-        }
         val textCol = when {
-            isDragTarget -> 0xFFE8FFF0.toInt()
-            active       -> 0xFFFFFFFF.toInt()
-            else         -> 0xFFAAAAAA.toInt()
+            raised -> theme.accent
+            isDragTarget -> DRAG_VALID_TEXT
+            active || hovered -> theme.textPrimary
+            else -> theme.textSecondary
         }
 
-        drawBorderedBox(graphics, x, w, bg, border)
-        // w is always font.width(label) + 12, i.e. 6px padding on each side,
-        // so the centered text offset is always exactly x + 6 — no need to re-measure the label.
-        graphics.text(
-            font, label,
-            x + 6,
-            barY + (barHeight - font.lineHeight) / 2,
-            textCol, false
-        )
+        val wash = when {
+            raised -> withAlpha(theme.accent, 0x2E)
+            isDragTarget -> withAlpha(DRAG_VALID, 0x30)
+            hovered && !active -> theme.hoverWash
+            else -> null
+        }
+        if (wash != null) {
+            PanelRenderer.fillRounded(graphics, x, barY + 1, x + w, barY + barHeight - 1, wash)
+        }
 
-        tabRects.add(TabRect(x, barY, w, barHeight, category, name = name))
-        return x + w + 4
+        graphics.text(font, def.label, x + TAB_PAD, textY, textCol, false)
+
+        // The selected tab gets a slim underline spanning just its text.
+        if (active || isDragTarget || raised) {
+            val lineColor = if (isDragTarget) DRAG_VALID else theme.accent
+            graphics.fill(x + TAB_PAD - 2, barY + barHeight - 2, x + w - TAB_PAD + 2, barY + barHeight, lineColor)
+        }
+
+        registerTab(x, w, def.action)
     }
 }

@@ -6,6 +6,8 @@ import net.minecraft.client.input.CharacterEvent
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
+import org.wolmics.soundboardplus.gui.theme.PanelRenderer.drawPanel
+import org.wolmics.soundboardplus.gui.theme.ThemeManager
 
 abstract class ScreenOverlay(
     protected val ctx: OverlayContext,
@@ -21,21 +23,30 @@ abstract class ScreenOverlay(
     protected val screenWidth get() = ctx.screenWidth
     protected val screenHeight get() = ctx.screenHeight
 
-    protected val x get() = screenWidth / 2 - overlayWidth / 2
-    protected val y get() = screenHeight / 2 - overlayHeight / 2
+    // Center of the soundboard panel, falling back to the screen when no panel rect was supplied.
+    private val anchorCenterX get() = if (ctx.panelWidth > 0) ctx.panelX + ctx.panelWidth / 2 else screenWidth / 2
+    private val anchorCenterY get() = if (ctx.panelHeight > 0) ctx.panelY + ctx.panelHeight / 2 else screenHeight / 2
 
-    fun show() { isVisible = true; onShow() }
+    protected val x get() = (anchorCenterX - overlayWidth / 2)
+        .coerceIn(0, (screenWidth - overlayWidth).coerceAtLeast(0))
+    protected val y get() = (anchorCenterY - overlayHeight / 2)
+        .coerceIn(0, (screenHeight - overlayHeight).coerceAtLeast(0))
+
+    fun show() { isVisible = true; onShow(); layout() }
     fun hide() { isVisible = false; onDismiss?.invoke(); onHide() }
 
     protected open fun onShow() {}
     protected open fun onHide() {}
 
+    protected open fun layout() {}
+
     fun getMid(name: Component): Int {
-        return screenWidth / 2 - font.width(name) / 2
+        return x + overlayWidth / 2 - font.width(name) / 2
     }
 
     fun render(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
         if (!isVisible) return
+        layout()
         renderDimOverlay(graphics)
         renderBackground(graphics)
         renderContent(graphics, mouseX, mouseY, delta)
@@ -43,6 +54,7 @@ abstract class ScreenOverlay(
 
     fun mouseClicked(click: MouseButtonEvent, double: Boolean): Boolean {
         if (!isVisible) return false
+        layout()
         val inside = click.x >= x && click.x <= x + overlayWidth &&
                 click.y >= y && click.y <= y + overlayHeight
         return if (inside) {
@@ -52,6 +64,20 @@ abstract class ScreenOverlay(
             if (dismissOnOutsideClick) hide()
             true
         }
+    }
+
+    // Lets an overlay follow a mouse drag (e.g. a color picker).
+    fun mouseDragged(click: MouseButtonEvent, offsetX: Double, offsetY: Double): Boolean {
+        if (!isVisible) return false
+        onMouseDragged(click, offsetX, offsetY)
+        return true
+    }
+
+    // Always consumes the release while visible.
+    fun mouseReleased(click: MouseButtonEvent): Boolean {
+        if (!isVisible) return false
+        onMouseReleased(click)
+        return true
     }
 
     fun keyPressed(input: KeyEvent): Boolean {
@@ -66,31 +92,17 @@ abstract class ScreenOverlay(
     }
 
     protected open fun onMouseClicked(click: MouseButtonEvent, double: Boolean) {}
+    protected open fun onMouseDragged(click: MouseButtonEvent, offsetX: Double, offsetY: Double) {}
+    protected open fun onMouseReleased(click: MouseButtonEvent) {}
     protected open fun onKeyPressed(input: KeyEvent): Boolean = true
     protected abstract fun renderContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float)
-    protected open fun onCharTyped(input: CharacterEvent): Boolean = false
+    protected open fun onCharTyped(input: CharacterEvent): Boolean = true
 
     private fun renderDimOverlay(graphics: GuiGraphicsExtractor) {
-        graphics.fill(0, 0, screenWidth, screenHeight, 0x88000000.toInt())
+        graphics.fill(0, 0, screenWidth, screenHeight, ThemeManager.current.overlayDim)
     }
 
     private fun renderBackground(graphics: GuiGraphicsExtractor) {
-        val x2 = x + overlayWidth
-        val y2 = y + overlayHeight
-
-        // Outer black outline
-        graphics.fill(x - 2, y - 2, x2 + 2, y2 + 2, 0xFF000000.toInt())
-
-        // Slightly lighter dark-gray inner border
-        graphics.fill(x - 1, y - 1, x2 + 1, y2 + 1, 0xFF222222.toInt())
-
-        // Main gray background — same tone as vanilla Minecraft screens
-        graphics.fill(x, y, x2, y2, 0xFF3F3F3F.toInt())
-
-        // Subtle bevel: lighter on top/left, darker on bottom/right
-        graphics.fill(x,      y,      x2,     y + 1,  0xFF5A5A5A.toInt())  // top highlight
-        graphics.fill(x,      y,      x + 1,  y2,     0xFF5A5A5A.toInt())  // left highlight
-        graphics.fill(x, y2 - 1, x2, y2, 0xFF262626.toInt())  // bottom shadow
-        graphics.fill(x2 - 1, y, x2, y2, 0xFF262626.toInt())  // right shadow
+        drawPanel(graphics, x, y, x + overlayWidth, y + overlayHeight)
     }
 }

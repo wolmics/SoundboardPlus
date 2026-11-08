@@ -13,17 +13,25 @@ import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import net.minecraft.resources.Identifier
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.wolmics.soundboardplus.config.SoundboardConfig
 import org.wolmics.soundboardplus.gui.SoundboardScreen
 import org.wolmics.soundboardplus.util.KeyEventBus
 import org.wolmics.soundboardplus.util.ToastRenderer
+import org.wolmics.soundboardplus.voice.LocalVoiceBackend
+import org.wolmics.soundboardplus.voice.PlasmoVoiceBackend
+import org.wolmics.soundboardplus.voice.VoiceBackendRegistry
 import java.io.File
+import java.util.concurrent.CompletableFuture
 
-class SimpleSoundboardClient : ClientModInitializer {
+class SoundboardPlusClient : ClientModInitializer {
 
     companion object {
 
         const val MOD_ID = "soundboardplus"
+
+        private val logger: Logger = LoggerFactory.getLogger(MOD_ID)
 
         val KEY_CATEGORY: KeyMapping.Category = KeyMapping.Category.register(
             Identifier.fromNamespaceAndPath(MOD_ID, "main")
@@ -33,7 +41,6 @@ class SimpleSoundboardClient : ClientModInitializer {
         lateinit var PAUSE_PLAYBACK_KEY: KeyMapping
 
         val soundDir = File(FabricLoader.getInstance().gameDir.toFile(), "soundboard")
-        val modDir = File(FabricLoader.getInstance().gameDir.toFile(), "soundboard")
         val modDependencyDir = File(FabricLoader.getInstance().gameDir.toFile(), "soundboard-dependencies")
     }
 
@@ -56,13 +63,35 @@ class SimpleSoundboardClient : ClientModInitializer {
         if (!soundDir.exists())
             soundDir.mkdirs()
 
-        if (!modDir.exists())
-            modDir.mkdirs()
-
         if (!modDependencyDir.exists())
             modDependencyDir.mkdirs()
 
         SoundboardConfig.load()
+
+        VoiceBackendRegistry.register(LocalVoiceBackend)
+        LocalVoiceBackend.start()
+
+        // Plasmo Voice is optional too. Only initialized when the mod is installed.
+        if (FabricLoader.getInstance().isModLoaded("plasmovoice")) {
+            try {
+                PlasmoVoiceBackend.install()
+            } catch (t: Throwable) {
+                System.err.println("[Soundboard+] Plasmo Voice support failed to load: ${t.message}")
+            }
+        }
+
+        if (SoundboardConfig.data.autoUpdateDependencies) {
+            logger.info("Scheduling the dependency update check")
+            CompletableFuture.runAsync {
+                try {
+                    YtDlpManager().autoUpdateDependencies()
+                } catch (t: Throwable) {
+                    logger.error("Dependency update check crashed", t)
+                }
+            }
+        } else {
+            logger.info("Dependency update check disabled in the config")
+        }
 
         // Path 1: normal gameplay, no GUI open
         HudElementRegistry.attachElementBefore(
@@ -94,6 +123,7 @@ class SimpleSoundboardClient : ClientModInitializer {
         }
 
         ClientLifecycleEvents.CLIENT_STOPPING.register {
+            LocalVoiceBackend.stop()
             SoundboardConfig.save()
         }
     }

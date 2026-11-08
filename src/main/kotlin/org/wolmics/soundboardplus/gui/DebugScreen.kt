@@ -27,8 +27,9 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
     private val buttonWidth = 110
     private val buttonHeight = 20
     private val buttonGap = 4
-    private val headerHeight = 40   // title + subtitle + divider
-    private val dangerGap = 6       // extra breathing room before a destructive action
+    private val headerHeight = 40            // title + subtitle + divider
+    private val headerHeightWithVersion = 48 // plus a line for the installed version
+    private val dangerGap = 6                // extra breathing room before a destructive action
 
     private val colorBackground = 0x80404040.toInt()
     private val colorOutline = 0xFFAAAAAA.toInt()
@@ -38,12 +39,20 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
 
     private var currentAudioDecoder: AudioDecoder = SoundboardAudioSystem.getAudioDecoder()
 
-    private var pendingDialogCallback: SDL_DialogFileCallbackI? = null
+    companion object {
+        // Static so the native callback can't be GC'd while a dialog is open
+        @Volatile
+        private var pendingDialogCallback: SDL_DialogFileCallbackI? = null
+    }
+
+    private enum class Tool { YT_DLP, FFMPEG, DENO }
 
     private data class Panel(
         val x: Int,
         val y: Int,
         val height: Int,
+        val header: Int,
+        val tool: Tool?,
         val dangerDividerY: Int?
     )
 
@@ -56,6 +65,8 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
 
     private val panels = mutableListOf<Panel>()
 
+    private val versions = mutableMapOf<Tool, Component>()
+
     override fun init() {
         addRenderableWidget(Button.builder(Component.literal("Back")) { onClose() }
             .pos(width / 2 - 100, height - 30)
@@ -64,15 +75,17 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
         )
 
         panels.clear()
-        val totalWidth = 3 * panelWidth + 2 * panelGap
+        versions.clear()
+        val totalWidth = 4 * panelWidth + 3 * panelGap
         val startX = width / 2 - totalWidth / 2
-        val columnX = IntArray(3) { startX + it * (panelWidth + panelGap) }
+        val columnX = IntArray(4) { startX + it * (panelWidth + panelGap) }
         val panelY = 50
 
         buildPanel(
             title = "yt-dlp",
             subtitle = "Video downloader",
             x = columnX[0], y = panelY,
+            tool = Tool.YT_DLP,
             buttons = listOf(
                 ButtonSpec("Update") { onYtDlpUpdate() },
                 ButtonSpec("Update to Nightly") { onYtDlpUpdateNightly() },
@@ -86,6 +99,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
             title = "ffmpeg",
             subtitle = "Audio converter",
             x = columnX[1], y = panelY,
+            tool = Tool.FFMPEG,
             buttons = listOf(
                 ButtonSpec("Update") { onFfmpegUpdate() },
                 ButtonSpec("Set custom path") { onFfmpegSetCustomPath() },
@@ -94,9 +108,21 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
         )
 
         buildPanel(
+            title = "Deno",
+            subtitle = "yt-dlp JS runtime",
+            x = columnX[2], y = panelY,
+            tool = Tool.DENO,
+            buttons = listOf(
+                ButtonSpec("Update") { onDenoUpdate() },
+                ButtonSpec("Set custom path") { onDenoSetCustomPath() },
+                ButtonSpec("Uninstall", danger = true) { onDenoUninstall() }
+            )
+        )
+
+        buildPanel(
             title = "Audio Decoder",
             subtitle = "Decoding backend",
-            x = columnX[2], y = panelY,
+            x = columnX[3], y = panelY,
             buttons = listOf(
                 ButtonSpec(
                     label = currentAudioDecoder.displayName,
@@ -104,6 +130,8 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
                 ) { btn -> cycleAudioDecoder(btn) }
             )
         )
+
+        refreshVersions()
     }
 
     override fun extractRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
@@ -117,10 +145,12 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
 
         // Divider under the header
         graphics.fill(
-            panel.x + 4, panel.y + headerHeight - 4,
-            panel.x + panelWidth - 4, panel.y + headerHeight - 3,
+            panel.x + 4, panel.y + panel.header - 4,
+            panel.x + panelWidth - 4, panel.y + panel.header - 3,
             colorDivider
         )
+
+        panel.tool?.let { drawVersionLine(graphics, panel, it) }
 
         // Divider that separates the destructive action from the rest
         panel.dangerDividerY?.let { y ->
@@ -128,7 +158,15 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
         }
     }
 
-    private fun buildPanel(title: String, subtitle: String, x: Int, y: Int, buttons: List<ButtonSpec>) {
+    private fun buildPanel(
+        title: String,
+        subtitle: String,
+        x: Int,
+        y: Int,
+        tool: Tool? = null,
+        buttons: List<ButtonSpec>
+    ) {
+        val header = if (tool == null) headerHeight else headerHeightWithVersion
         val titleWidget = StringWidget(Component.literal(title).withStyle(ChatFormatting.BOLD), font)
         titleWidget.setPosition(x + panelWidth / 2 - titleWidget.width / 2, y + 6)
         addRenderableWidget(titleWidget)
@@ -141,7 +179,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
         addRenderableWidget(subtitleWidget)
 
         var dangerDividerY: Int? = null
-        var buttonY = y + headerHeight
+        var buttonY = y + header
         var lastButton: Button? = null
 
         for (spec in buttons) {
@@ -168,12 +206,62 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
             buttonY += buttonHeight + buttonGap
         }
 
-        val panelHeight = (lastButton?.let { it.y + it.height } ?: (y + headerHeight)) - y + 5
-        panels += Panel(x, y, panelHeight, dangerDividerY)
+        val panelHeight = (lastButton?.let { it.y + it.height } ?: (y + header)) - y + 5
+        panels += Panel(x, y, panelHeight, header, tool, dangerDividerY)
     }
 
     override fun onClose() {
         minecraft.gui.setScreen(parent)
+    }
+
+    // --- installed versions ---
+    private fun refreshVersions() {
+        versions.clear()
+
+        CompletableFuture.supplyAsync {
+            Triple(ytDlpManager.ytDlpVersion(), ytDlpManager.ffmpegVersion(), ytDlpManager.denoVersion())
+        }.thenAccept { (ytDlp, ffmpeg, deno) ->
+            minecraft.execute {
+                setVersion(Tool.YT_DLP, ytDlp)
+                setVersion(Tool.FFMPEG, ffmpeg)
+                setVersion(Tool.DENO, deno)
+            }
+        }.exceptionally {
+            minecraft.execute {
+                setVersion(Tool.YT_DLP, "Unable to resolve")
+                setVersion(Tool.FFMPEG, "Unable to resolve")
+                setVersion(Tool.DENO, "Unable to resolve")
+            }
+            null
+        }
+    }
+
+    private fun setVersion(tool: Tool, version: String?) {
+        versions[tool] = if (version == null) {
+            Component.literal("Not installed").withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC)
+        } else {
+            Component.literal(fitWidth("Version $version")).withStyle(ChatFormatting.GRAY)
+        }
+    }
+
+    private fun drawVersionLine(graphics: GuiGraphicsExtractor, panel: Panel, tool: Tool) {
+        val label = versions[tool]
+            ?: Component.literal("Checking...").withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC)
+
+        graphics.text(
+            font, label,
+            panel.x + panelWidth / 2 - font.width(label) / 2,
+            panel.y + 30,
+            0xFFFFFFFF.toInt(), false
+        )
+    }
+
+    // FFmpeg build tags are wide, so trim to the panel width.
+    private fun fitWidth(text: String, maxWidth: Int = panelWidth - 8): String {
+        if (font.width(text) <= maxWidth) return text
+        var cut = text
+        while (cut.isNotEmpty() && font.width("$cut\u2026") > maxWidth) cut = cut.dropLast(1)
+        return "$cut\u2026"
     }
 
     // --- ffmpeg actions ---
@@ -186,6 +274,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
             } else {
                 ToastRenderer.showText("Failed to update FFmpeg...", 3000)
             }
+            minecraft.execute { refreshVersions() }
         }
 
     }
@@ -199,6 +288,47 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
             } else {
                 ToastRenderer.showText("Failed to uninstall FFmpeg...", 3000)
             }
+            minecraft.execute { refreshVersions() }
+        }
+    }
+
+    // --- Deno actions ---
+    private fun onDenoUpdate() {
+        ToastRenderer.showText("Updating Deno...", 3000)
+        CompletableFuture.runAsync {
+            val success = ytDlpManager.updateDeno()
+            if (success) {
+                ToastRenderer.showText("Deno updated successfully!", 3000)
+            } else {
+                ToastRenderer.showText("Failed to update Deno...", 3000)
+            }
+            minecraft.execute { refreshVersions() }
+        }
+    }
+
+    private fun onDenoUninstall() {
+        ToastRenderer.showText("Uninstalling Deno...", 3000)
+        CompletableFuture.runAsync {
+            val success = ytDlpManager.uninstallDeno()
+            if (success) {
+                ToastRenderer.showText("Deno uninstalled successfully!", 3000)
+            } else {
+                ToastRenderer.showText("Failed to uninstall Deno...", 3000)
+            }
+            minecraft.execute { refreshVersions() }
+        }
+    }
+
+    private fun onDenoSetCustomPath() {
+        browseAndSetPath { path ->
+            val valid = ytDlpManager.setDenoPath(path)
+            val message = if (valid) {
+                Component.literal("Deno path set successfully!").withColor(TextColor.GREEN)
+            } else {
+                Component.literal("Invalid Deno path.").withColor(TextColor.RED)
+            }
+            ToastRenderer.showText(message, 3000)
+            minecraft.execute { refreshVersions() }
         }
     }
 
@@ -212,7 +342,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
             }
 
             ToastRenderer.showText(message, 3000)
-            return@browseAndSetPath true
+            minecraft.execute { refreshVersions() }
         }
     }
 
@@ -226,6 +356,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
             } else {
                 ToastRenderer.showText("Failed to update yt-dlp...", 3000)
             }
+            minecraft.execute { refreshVersions() }
         }
     }
 
@@ -238,6 +369,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
             } else {
                 ToastRenderer.showText("Failed to update yt-dlp nightly...", 3000)
             }
+            minecraft.execute { refreshVersions() }
         }
     }
 
@@ -250,6 +382,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
             } else {
                 ToastRenderer.showText("Failed to uninstall yt-dlp...", 3000)
             }
+            minecraft.execute { refreshVersions() }
         }
     }
 
@@ -269,50 +402,49 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
                 Component.literal("Invalid yt-dlp path.").withColor(TextColor.RED)
             }
             ToastRenderer.showText(message, 3000)
-            return@browseAndSetPath true
+            minecraft.execute { refreshVersions() }
         }
     }
 
-    private fun browseAndSetPath(setPath: (String) -> Boolean) {
-        val callback = SDL_DialogFileCallbackI { _, filelist, _ ->
-            if (filelist == MemoryUtil.NULL) {
+    private fun browseAndSetPath(onSelected: (String) -> Unit) {
+        if (pendingDialogCallback != null) return // a dialog is already open
+
+        val callback = SDL_DialogFileCallbackI { _, fileList, _ ->
+            try {
+                if (fileList == MemoryUtil.NULL) {
+                    ToastRenderer.showText(
+                        Component.literal("Dialog error: ${SDLError.SDL_GetError()}").withColor(TextColor.RED),
+                        3000
+                    )
+                    return@SDL_DialogFileCallbackI
+                }
+
+                val firstPathPtr = MemoryUtil.memGetAddress(fileList)
+                if (firstPathPtr == MemoryUtil.NULL) return@SDL_DialogFileCallbackI // cancelled
+
+                // Copy now: fileList is only valid during this callback
+                val selected = MemoryUtil.memUTF8(firstPathPtr)
+                CompletableFuture.runAsync { onSelected(selected) }
+            } catch (t: Throwable) {
                 ToastRenderer.showText(
-                    Component.literal("Dialog error: ${SDLError.SDL_GetError()}").withColor(TextColor.RED),
+                    Component.literal("Dialog failed: ${t.message}").withColor(TextColor.RED),
                     3000
                 )
+            } finally {
                 minecraft.execute { pendingDialogCallback = null }
-                return@SDL_DialogFileCallbackI
             }
-
-            val firstPathPtr = MemoryUtil.memGetAddress(filelist)
-            val selected = if (firstPathPtr != MemoryUtil.NULL) MemoryUtil.memUTF8(firstPathPtr) else null
-
-            if (selected == null) {
-                // user cancelled
-                minecraft.execute { pendingDialogCallback = null }
-                return@SDL_DialogFileCallbackI
-            }
-
-            val valid = setPath(selected)
-            val message = if (valid) {
-                Component.literal("Path set successfully!").withColor(TextColor.GREEN)
-            } else {
-                Component.literal("That path is invalid.").withColor(TextColor.RED)
-            }
-            ToastRenderer.showText(message, 3000)
-            minecraft.execute { pendingDialogCallback = null }
         }
 
         pendingDialogCallback = callback
-
-        SDLDialog.SDL_ShowOpenFileDialog(
-            callback,
-            MemoryUtil.NULL,
-            MemoryUtil.NULL,
-            null,
-            null as CharSequence?,   // disambiguate: forces the CharSequence overload
-            false
-        )
+        try {
+            SDLDialog.SDL_ShowOpenFileDialog(callback, MemoryUtil.NULL, MemoryUtil.NULL, null, null as CharSequence?, false)
+        } catch (t: Throwable) {
+            pendingDialogCallback = null
+            ToastRenderer.showText(
+                Component.literal("Couldn't open file dialog").withColor(TextColor.RED),
+                3000
+            )
+        }
     }
 
     // --- Audio Decoder actions ---
@@ -340,5 +472,6 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
 
         SoundboardAudioSystem.setAudioDecoder(currentAudioDecoder)
         SoundboardConfig.data.selectedAudioDecoder = currentAudioDecoder
+        SoundboardConfig.save()
     }
 }

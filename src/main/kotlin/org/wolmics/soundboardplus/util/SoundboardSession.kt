@@ -4,8 +4,11 @@ import org.wolmics.soundboardplus.gui.SoundboardScreen.SortMethod
 
 object SoundboardSession {
     private var selectedCategory: String? = null
-    private var selectedCategoryPage: Int? = null
+    private var tabScroll: Float? = null
     private var sortingMethod: SortMethod? = null
+
+    // Sound ids that loop. Session-only on purpose: looping does not survive a restart.
+    private val loopingSounds = mutableSetOf<Int>()
 
     fun getSelectedCategory(): String? {
         return selectedCategory
@@ -15,12 +18,12 @@ object SoundboardSession {
         selectedCategory = category
     }
 
-    fun getSelectedCategoryPage(): Int? {
-        return selectedCategoryPage
+    fun getTabScroll(): Float? {
+        return tabScroll
     }
 
-    fun setSelectedCategoryPage(page: Int?) {
-        selectedCategoryPage = page
+    fun setTabScroll(scroll: Float?) {
+        tabScroll = scroll
     }
 
     fun getSortingMethod(): SortMethod? {
@@ -29,5 +32,11 @@ object SoundboardSession {
 
     fun setSortingMethod(sort: SortMethod?) {
         this.sortingMethod = sort
+    }
+
+    fun isLooping(id: Int): Boolean = id in loopingSounds
+
+    fun setLooping(id: Int, looping: Boolean) {
+        if (looping) loopingSounds.add(id) else loopingSounds.remove(id)
     }
 }

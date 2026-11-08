@@ -5,8 +5,7 @@ import net.minecraft.ChatFormatting
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
-import net.minecraft.client.gui.components.AbstractSelectionList
-import net.minecraft.client.gui.components.Button
+import net.minecraft.client.gui.components.ObjectSelectionList
 import net.minecraft.client.gui.narration.NarrationElementOutput
 import net.minecraft.client.input.CharacterEvent
 import net.minecraft.client.input.KeyEvent
@@ -17,10 +16,10 @@ import net.minecraft.util.Util
 import org.wolmics.soundboardplus.SoundboardAudioSystem
 import org.wolmics.soundboardplus.config.SoundboardConfig
 import org.wolmics.soundboardplus.config.SoundData
+import org.wolmics.soundboardplus.gui.theme.ColorUtil.withAlpha
+import org.wolmics.soundboardplus.gui.theme.ThemeManager
 import org.wolmics.soundboardplus.util.ToastRenderer
-import java.awt.Color
 
-@Suppress("EXPOSED_SUPER_CLASS")
 class ResultListWidget(
     client: Minecraft,
     width: Int,
@@ -32,8 +31,9 @@ class ResultListWidget(
     private val getDraggingSound: () -> SoundData?,
     private val onSelectSound: (SoundData) -> Unit,
     private val onEntryMouseDown: (SoundData, Int, Int) -> Unit,
-    private val onSoundListChanged: () -> Unit,
-) : AbstractSelectionList<ResultListWidget.Entry>(client, width, height, y, itemHeight) {
+    // Called when an entry changed the list. rescanDisk = true also re-reads the sound folder.
+    private val onSoundListChanged: (rescanDisk: Boolean) -> Unit,
+) : ObjectSelectionList<ResultListWidget.Entry>(client, width, height, y, itemHeight) {
 
     fun setResults(sounds: List<SoundData>) {
         clearEntries()
@@ -45,11 +45,14 @@ class ResultListWidget(
     fun renamingEntry(): Entry? = children().firstOrNull { it.needsKeyInput() }
 
     fun scrollToSound(sound: SoundData) {
-        val entry = children().find { it.id == sound.id}!!
-        super.scrollToEntry(entry)
+        children().find { it.id == sound.id}?.let { entry ->
+            super.scrollToEntry(entry)
+        }
     }
 
-    override fun getRowWidth() = width - 30
+    override fun getRowWidth() = width - 14
+
+    override fun scrollBarX() = x + width - scrollbarWidth()
 
     override fun updateWidgetNarration(output: NarrationElementOutput) {}
 
@@ -57,11 +60,11 @@ class ResultListWidget(
         // Prevents the default-rendered selection outlines
     }
 
-    inner class Entry(private val sound: SoundData) : AbstractSelectionList.Entry<Entry>() {
+    inner class Entry(private val sound: SoundData) : ObjectSelectionList.Entry<Entry>() {
         val id = sound.id
 
-        private val favBtn: Button
-        private val playBtn: Button
+        private val favBtn: ThemedButton
+        private val playBtn: ThemedButton
 
         private var renaming: Boolean = false
         private var renamedName: String = sound.name
@@ -69,45 +72,103 @@ class ResultListWidget(
         private var cursorIndex: Int = 0
 
         init {
-            favBtn = Button.builder(
-                Component.literal(if (sound.favorite) "★" else "☆")
-                    .withStyle(if (sound.favorite) ChatFormatting.GOLD else ChatFormatting.GRAY)
-            ) {
-                sound.favorite = !sound.favorite
-                SoundboardConfig.save()
-                onSoundListChanged()
-            }.size(20, 20).build()
+            // Sized in extractContent() each frame, relative to the row height, so compact
+            // (or roomier) list layouts stay proportional without any hardcoded pixel sizes here.
+            favBtn =
+                ThemedButton(0, 0, 14, 14, Component.literal(if (sound.favorite) "★" else "☆"), ButtonVariant.GHOST) {
+                    sound.favorite = !sound.favorite
+                    SoundboardConfig.save()
+                    // Favorites sort to the top, so the screen has to rebuild the list; no disk rescan needed.
+                    onSoundListChanged(false)
+                }
 
-            playBtn = Button.builder(Component.literal("Play")) {
+            playBtn = ThemedButton(0, 0, 20, 14, Component.literal("\u23F5"), ButtonVariant.GHOST) {
                 SoundboardAudioSystem.cyclePlaySound(sound)
                 onSelectSound(sound)
-            }.size(40, 20).build()
+            }
+        }
+
+        fun rename() {
+            if (sound.name == renamedName) {
+                renaming = false
+                return
+            }
+
+            SoundboardAudioSystem.stop(sound)
+            val success = SoundboardConfig.renameSound(sound.id, renamedName)
+
+            if (success) {
+                renaming = false
+                renamedName = sound.name
+
+                // Release focus
+                setFocused(false)
+                Minecraft.getInstance().onTextInputFocusChange(this, false)
+
+                onSoundListChanged(true)
+
+                ToastRenderer.showText(Component.literal("Successfully renamed File!").withColor(TextColor.GREEN), 2000)
+            } else {
+                ToastRenderer.showText(Component.literal("Illegal Characters").withColor(TextColor.RED), 2000)
+            }
         }
 
         override fun extractContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, hovered: Boolean, a: Float) {
+            val theme = ThemeManager.current
             val isPlaying = SoundboardAudioSystem.isPlaying(sound)
 
-            // Play Button
-            playBtn.message = if (SoundboardAudioSystem.playbackPaused && isPlaying)
-                Component.literal("Paused").withStyle(ChatFormatting.YELLOW)
-            else if (isPlaying) Component.literal("Stop").withStyle(ChatFormatting.RED)
-            else Component.literal("Play")
+            // Play/pause/stop icon
+            playBtn.message = when {
+                SoundboardAudioSystem.playbackPaused && isPlaying -> Component.literal("\u23F8")
+                isPlaying -> Component.literal("\u25A0")
+                else -> Component.literal("\u23F5")
+            }
+            playBtn.textColorOverride = when {
+                SoundboardAudioSystem.playbackPaused && isPlaying -> 0xFFFFD75C.toInt()
+                isPlaying -> theme.dangerHover
+                else -> null
+            }
+
+            // Favorite star
+            favBtn.message = Component.literal(if (sound.favorite) "★" else "☆")
+            favBtn.textColorOverride = if (sound.favorite) theme.accent else theme.textSecondary
+
+            // Size this row's buttons relative to the row height so compact layouts stay proportional
+            val btnH = (height - 2).coerceIn(10, 18)
+            favBtn.width = btnH
+            favBtn.height = btnH
+            playBtn.width = (btnH + 6).coerceAtLeast(14)
+            playBtn.height = btnH
+            favBtn.x = x
+            favBtn.y = y + (height - btnH) / 2
+            playBtn.x = x + width - playBtn.width
+            playBtn.y = y + (height - btnH) / 2
+
+            val nameX = x + favBtn.width + 4
+            val maxNameWidth = (width - favBtn.width - playBtn.width - 10).coerceAtLeast(10)
 
             // Dragging alpha layer
             val draggingSound = getDraggingSound()
             val alpha = if (draggingSound != null && sound != draggingSound) 0x55 else 0xFF
 
-            // Selected File
-            if (sound == getSelectedSound())
-                graphics.fill(x, y + 1, x + width, y + height - 1, 0x33FFFFFF)
+            // Selected Row gets marked
+            val selected = sound == getSelectedSound()
+            if (hovered && !selected)
+                graphics.fill(x, y + 1, x + width, y + height - 1, theme.hoverWash)
+
+            // Selected File gets marked
+            if (selected) {
+                graphics.fill(x, y + 1, x + width, y + height - 1, withAlpha(theme.accent, 0x2A))
+                graphics.fill(x, y + 1, x + 2, y + height - 1, theme.accent)
+            }
 
             // Song name
             val textY = y + (height - font.lineHeight) / 2 + 1
             var name = sound.name
-            if (font.width(name) > width - 70)
-                name = font.plainSubstrByWidth(name, width - 75) + "..."
+            if (font.width(name) > maxNameWidth)
+                name = font.plainSubstrByWidth(name, maxNameWidth - 8) + "..."
 
-            val textColor = (alpha shl 24) or (0x00FFFFFF and Color.WHITE.rgb)
+            val textColor = (alpha shl 24) or (0x00FFFFFF and theme.textPrimary)
 
             if (!isFocused && renaming) {
                 renaming = false
@@ -116,41 +177,42 @@ class ResultListWidget(
 
             // Render normal Category Name
             if (!renaming) {
-                graphics.text(font, name, x + 25, textY, textColor, true)
+                graphics.text(font, name, nameX, textY, textColor, true)
             } else {
                 val blinkVisible = (Util.getMillis() / 400) % 2 == 0L // faster blink (300ms instead of 500ms)
 
                 val text = Component.literal(renamedName).withStyle(ChatFormatting.ITALIC)
-                graphics.text(font, text, x + 25, textY, textColor, true)
+                graphics.text(font, text, nameX, textY, textColor, true)
 
                 if (blinkVisible) {
                     val before = renamedName.substring(0, cursorIndex)
-                    val cursorX = x - 1 + 25 + font.width(before)
+                    val cursorX = nameX - 1 + font.width(before)
                     val cursorY1 = textY - 1
                     val cursorY2 = textY + font.lineHeight
 
-                    // thick vanilla-style cursor bar, 2px wide
-                    graphics.fill(cursorX, cursorY1, cursorX + 1, cursorY2, 0xFFFFFFFF.toInt())
+                    // thick themed cursor bar, 2px wide
+                    graphics.fill(cursorX, cursorY1, cursorX + 1, cursorY2, theme.accent)
                 }
             }
 
-            // Buttons
-            favBtn.x = x;                 favBtn.y = y + (height - 20) / 2
-            playBtn.x = x + width - 40;   playBtn.y = y + (height - 20) / 2
-
-            favBtn.extractRenderState(graphics, mouseX, mouseY, a)
-            playBtn.extractRenderState(graphics, mouseX, mouseY, a)
+            favBtn.render(graphics, mouseX, mouseY, font)
+            playBtn.render(graphics, mouseX, mouseY, font)
         }
+
+        // Input
 
         fun needsKeyInput(): Boolean {
             return renaming
+        }
+
+        override fun getNarration(): Component {
+            return Component.literal(sound.name)
         }
 
         override fun mouseClicked(click: MouseButtonEvent, doubled: Boolean): Boolean {
             if (favBtn.mouseClicked(click, doubled)) return true
             if (playBtn.mouseClicked(click, doubled)) return true
 
-            // 3 == right-click
             val wasRenaming = renaming
             if (click.button() == 3) {
                 renaming = !wasRenaming
@@ -187,23 +249,9 @@ class ResultListWidget(
                 Minecraft.getInstance().onTextInputFocusChange(this, false)
             }
 
+            // Rename a sound
             if (renaming && key == InputConstants.KEY_RETURN) {
-                if (sound.name == renamedName) return super.keyPressed(event)
-
-                SoundboardAudioSystem.stop(sound)
-                val success = SoundboardConfig.renameSound(sound.id, renamedName)
-
-                if (success) {
-                    onSoundListChanged()
-
-                    renaming = false
-                    setFocused(false)
-                    Minecraft.getInstance().onTextInputFocusChange(this, false)
-
-                    ToastRenderer.showText(Component.literal("Successfully renamed File!").withColor(TextColor.GREEN), 2000)
-                } else {
-                    ToastRenderer.showText(Component.literal("Illegal Characters").withColor(TextColor.RED), 2000)
-                }
+                rename()
             }
 
             // Renaming: Delete char
