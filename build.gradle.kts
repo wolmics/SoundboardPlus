@@ -2,17 +2,20 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    kotlin("jvm") version "2.2.21"
-    id("org.jetbrains.kotlin.plugin.serialization") version "2.2.21"
-    id("fabric-loom") version "1.13-SNAPSHOT"
+    kotlin("jvm") version "2.4.21"
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21"
+    id("fabric-loom") version "1.19.7"
     id("maven-publish")
 }
 
-version = project.property("mod_version") as String
+val modVersion = project.property("mod_version") as String
+val archivesBaseName = project.property("archives_base_name") as String
+
+version = modVersion
 group = project.property("maven_group") as String
 
 base {
-    archivesName.set(project.property("archives_base_name") as String)
+    archivesName.set(archivesBaseName)
 }
 
 val targetJavaVersion = 21
@@ -39,6 +42,10 @@ repositories {
     maven("https://maven.terraformersmc.com/") {
         name = "Terraformers"
     }
+
+    maven("https://repo.plasmoverse.com/releases") {
+        name = "Plasmoverse"
+    }
 }
 
 dependencies {
@@ -47,10 +54,15 @@ dependencies {
     modImplementation("net.fabricmc:fabric-loader:${project.property("loader_version")}")
     modImplementation("net.fabricmc:fabric-language-kotlin:${project.property("kotlin_loader_version")}")
 
-    modImplementation("net.fabricmc.fabric-api:fabric-api:${project.property("fabric_version")}")
+    modImplementation("net.fabricmc.fabric-api:fabric-api:${project.property("fabric_api_version")}")
 
+    // Voice chat is optional at runtime. The APIs are compile-time only; the Simple Voice Chat
+    // classes are reached through the "voicechat" entrypoint and the Plasmo Voice classes through a
+    // mod-loaded guard, so neither is ever resolved when that voice chat is absent.
     implementation("de.maxhenkel.voicechat:voicechat-api:${project.property("voicechat_api_version")}")
     implementation("de.maxhenkel.voicechat:voicechat-api:${project.property("voicechat_api_version")}:fabric-stub")
+
+    compileOnly("su.plo.voice.api:client:${project.property("plasmovoice_api_version")}")
 
     modRuntimeOnly("maven.modrinth:simple-voice-chat:fabric-${project.property("voicechat_mod_version")}")
 
@@ -59,20 +71,36 @@ dependencies {
     include(implementation("javazoom:jlayer:${property("jlayer_version")}")!!)
 }
 
+loom {
+    runs {
+        named("client") {
+            jvmArguments.add(
+                "-XX:StackShadowPages=32",
+            )
+        }
+    }
+}
+
 tasks.processResources {
-    inputs.property("version", project.version)
-    inputs.property("minecraft_version", project.property("minecraft_version"))
-    inputs.property("loader_version", project.property("loader_version"))
+    // Resolved at configuration time and kept in locals: copy actions run at execution time, where
+    // touching `project` is not allowed and a closure that reads the build script itself cannot be
+    // serialized by the configuration cache.
+    val tokens = mapOf(
+        "version" to modVersion,
+        "minecraft_version" to project.property("minecraft_version") as String,
+        "loader_version" to project.property("loader_version") as String,
+        "kotlin_loader_version" to project.property("kotlin_loader_version") as String,
+        "voicechat_api_version" to project.property("voicechat_api_version") as String,
+        "plasmovoice_api_version" to project.property("plasmovoice_api_version") as String,
+    )
+
+    inputs.property("version", modVersion)
+    inputs.property("minecraft_version", tokens.getValue("minecraft_version"))
+    inputs.property("loader_version", tokens.getValue("loader_version"))
     filteringCharset = "UTF-8"
 
     filesMatching("fabric.mod.json") {
-        expand(
-            "version" to project.version,
-            "minecraft_version" to project.property("minecraft_version")!!,
-            "loader_version" to project.property("loader_version")!!,
-            "kotlin_loader_version" to project.property("kotlin_loader_version")!!,
-            "voicechat_api_version" to project.property("voicechat_api_version")!!,
-        )
+        expand(tokens)
     }
 }
 
@@ -86,15 +114,17 @@ tasks.withType<KotlinCompile>().configureEach {
 }
 
 tasks.jar {
+    // Local so the rename action captures data instead of the build script (configuration cache).
+    val licenseSuffix = archivesBaseName
     from("LICENSE") {
-        rename { "${it}_${project.base.archivesName.get()}" }
+        rename { "${it}_$licenseSuffix" }
     }
 }
 
 publishing {
     publications {
         create<MavenPublication>("mavenJava") {
-            artifactId = project.property("archives_base_name") as String
+            artifactId = archivesBaseName
             from(components["java"])
         }
     }

@@ -1,56 +1,108 @@
 package org.wolmics.soundboardplus.gui.overlay
 
-import net.minecraft.client.gui.Click
+import org.lwjgl.glfw.GLFW
+import net.minecraft.util.Formatting
 import net.minecraft.client.gui.DrawContext
-import net.minecraft.client.gui.widget.ButtonWidget
 import net.minecraft.client.gui.widget.TextFieldWidget
-import net.minecraft.client.gui.widget.TextWidget
 import net.minecraft.client.input.CharInput
 import net.minecraft.client.input.KeyInput
+import net.minecraft.client.gui.Click
 import net.minecraft.text.Text
 import net.minecraft.util.Util
-import org.wolmics.soundboardplus.SimpleSoundboardClient
+import org.wolmics.soundboardplus.SoundboardPlusClient
 import org.wolmics.soundboardplus.YtDlpManager
-import org.lwjgl.glfw.GLFW
+import org.wolmics.soundboardplus.gui.components.ButtonVariant
+import org.wolmics.soundboardplus.gui.components.ThemedButton
+import org.wolmics.soundboardplus.gui.theme.FlatField
+import org.wolmics.soundboardplus.gui.theme.PanelRenderer
+import org.wolmics.soundboardplus.gui.theme.ThemeManager
 import org.wolmics.soundboardplus.util.ToastRenderer
 import java.util.concurrent.CompletableFuture
 
-class YtDlpOverlay(ctx: OverlayContext, title: Text) : ScreenOverlay(ctx, overlayWidth = 200, overlayHeight = 90) {
-    private val titleLabel = TextWidget(title, textRenderer)
-    private var category: String? = null
 
-    private var urlField = TextFieldWidget(
-        textRenderer,
-        x + 15,
-        y + 26,
-        overlayWidth - 30,  // 170px, padded 15px on each side
-        16,
-        Text.literal("YouTube / media URL")
-    )
+class YtDlpOverlay(ctx: OverlayContext, private val title: Text) :
+    ScreenOverlay(ctx) {
 
-    private var downloadButton = ButtonWidget.builder(Text.literal("Download")) {
-        val url = urlField.text.trim()
-        if (url.isBlank()) {
-            ToastRenderer.showText("Please enter a URL!", 1500L)
-            return@builder
-        }
+    private companion object {
+        const val COMPACT_WIDTH = 200
 
-        startDownload(url)
-    }.size(120, 20).position(x + overlayWidth / 2 - 60, y + 55).build()
+        // Width once a search has run.
+        const val EXPANDED_WIDTH = 300
 
-    private var openFolderButton = ButtonWidget.builder(Text.literal("\uD83D\uDCC2")) {
-        Util.getOperatingSystem().open(SimpleSoundboardClient.soundDir)
-    }.size(20, 20).position(screenWidth / 2 + 70, y + 55).build()
+        const val PAD = 12
+        const val FIELD_H = 18
+        const val BUTTON_W = 56
+        const val FIELD_GAP = 6
 
-    init {
-        urlField.setMaxLength(256)
-        urlField.setSuggestion("Paste YouTube / media URL")
+        const val HEADER_CONTROL_Y = 5
+        const val INPUT_ROW_Y = 28
+        const val RESULTS_GAP = 8
+        const val RESULT_H = 18
+        const val MAX_RESULTS = 8
+
+        // Top of the result list, once there is one.
+        const val RESULTS_TOP = INPUT_ROW_Y + FIELD_H + RESULTS_GAP
+
+        val DOWNLOAD_LABEL: Text = Text.literal("Download")
+        val SEARCH_LABEL: Text = Text.literal("Search")
     }
 
-    private fun startDownload(url: String) {
+    private var category: String? = null
 
-        CompletableFuture.runAsync {YtDlpManager().downloadUrlIntoSoundDir(url, category)}
+    // Set by the first search, so the card widens to [EXPANDED_WIDTH] and stays there until closed.
+    private var expanded = false
+
+    // Set once a lookup has come back, so an empty list can be told apart from "not searched yet".
+    @Volatile private var hasSearched = false
+    @Volatile private var searching = false
+    @Volatile private var searchFailed = false
+    @Volatile private var results: List<YtDlpManager.SearchResult> = emptyList()
+
+    // Bumped on every new search and on open, so a late answer cannot overwrite a newer one.
+    @Volatile private var searchGeneration = 0
+
+    override val overlayWidth: Int
+        get() = if (expanded) EXPANDED_WIDTH else COMPACT_WIDTH
+
+    override val overlayHeight: Int
+        get() {
+            val rows = visibleRowCount()
+            val listHeight = if (rows > 0) RESULTS_GAP + rows * RESULT_H else 0
+            return INPUT_ROW_Y + FIELD_H + listHeight + PAD
+        }
+
+    private val fieldW get() = overlayWidth - PAD * 2 - BUTTON_W - FIELD_GAP
+
+    private val inputField: TextFieldWidget = FlatField.create(
+        font, x + PAD, y + INPUT_ROW_Y, fieldW, FIELD_H,
+        Text.literal("Link or search term")
+    )
+
+    private val closeButton = ThemedButton(
+        x + overlayWidth - PAD - 18, y + HEADER_CONTROL_Y, 18, 14,
+        Text.literal("✕"), ButtonVariant.CLOSE
+    ) {
         hide()
+    }
+
+    private val folderButton = ThemedButton(
+        x + overlayWidth - PAD - 40, y + HEADER_CONTROL_Y, font.getWidth("Folder") + 12, 14,
+        Text.literal("Folder"), ButtonVariant.GHOST
+    ) {
+        Util.getOperatingSystem().open(SoundboardPlusClient.soundDir.toPath())
+    }.apply {
+        tooltip = Text.literal("Open sounds folder")
+    }
+
+    private val actionButton = ThemedButton(
+        x + PAD + fieldW + FIELD_GAP, y + INPUT_ROW_Y, BUTTON_W, FIELD_H,
+        SEARCH_LABEL, ButtonVariant.ACCENT
+    ) {
+        onAction()
+    }
+
+    init {
+        inputField.setMaxLength(256)
     }
 
     fun setCategory(category: String?) {
@@ -58,45 +110,268 @@ class YtDlpOverlay(ctx: OverlayContext, title: Text) : ScreenOverlay(ctx, overla
     }
 
     override fun onShow() {
-        urlField.text = ""
-        urlField.isFocused = true
+        inputField.text = ""
+
+        // Invalidates any lookup still running from the last time this was open.
+        searchGeneration++
+
+        hasSearched = false
+        searching = false
+        searchFailed = false
+        results = emptyList()
+        expanded = false
+
+        inputField.isFocused = true
     }
 
     override fun onHide() {
-        urlField.isFocused = false
+        inputField.isFocused = false
     }
 
+    // Re-anchors everything to the current card size.
+    override fun layout() {
+        val right = x + overlayWidth - PAD
+
+        closeButton.setPosition(right - 18, y + HEADER_CONTROL_Y)
+        folderButton.setPosition(right - 22 - folderButton.width, y + HEADER_CONTROL_Y)
+        actionButton.setPosition(x + PAD + fieldW + FIELD_GAP, y + INPUT_ROW_Y)
+
+        inputField.setWidth(fieldW - FlatField.PAD_X * 2)
+        inputField.setX(x + PAD + FlatField.PAD_X)
+        inputField.setY(FlatField.widgetY(y + INPUT_ROW_Y, FIELD_H))
+    }
+
+    private fun visibleRowCount(): Int = when {
+        results.isNotEmpty() -> results.size.coerceAtMost(MAX_RESULTS)
+        searching || searchFailed || hasSearched -> 1
+        else -> 0
+    }
+
+    // ── Actions ─────────────────────────────────────────────────────────────────
+
+    private fun onAction() {
+        val input = inputField.text.trim()
+
+        if (input.isBlank()) {
+            ToastRenderer.showText("Enter a link or a search term!", 1500)
+            return
+        }
+
+        if (looksLikeLink(input)) startDownload(input) else search(input)
+    }
+
+    private fun search(query: String) {
+        if (searching) return
+
+        val generation = ++searchGeneration
+        expanded = true
+        searching = true
+        searchFailed = false
+        hasSearched = false
+        results = emptyList()
+
+        CompletableFuture.runAsync {
+            val found = YtDlpManager().searchYouTube(query, MAX_RESULTS)
+            if (generation != searchGeneration) return@runAsync
+
+            results = found.orEmpty()
+            searchFailed = found == null
+            hasSearched = true
+            searching = false
+        }
+    }
+
+    private fun startDownload(url: String) {
+        CompletableFuture.runAsync { YtDlpManager().downloadUrlIntoSoundDir(url, category) }
+        hide()
+    }
+
+    private fun looksLikeLink(value: String): Boolean {
+        if (value.isEmpty() || value.any { it.isWhitespace() }) return false
+        if (value.contains("://")) return true
+
+        val slash = value.indexOf('/')
+        return slash > 0 && value.substring(0, slash).contains('.')
+    }
+
+    // ── Input ───────────────────────────────────────────────────────────────────
+
     override fun onMouseClicked(click: Click, double: Boolean) {
-        downloadButton.mouseClicked(click, double)
-        urlField.mouseClicked(click, double)
-        openFolderButton.mouseClicked(click, double)
+        val mx = click.x().toInt()
+        val my = click.y().toInt()
+
+        if (closeButton.mouseClicked(click, double)) return
+        if (folderButton.mouseClicked(click, double)) return
+        if (actionButton.mouseClicked(click, double)) return
+
+        val resultIndex = resultIndexAt(mx, my)
+        if (resultIndex != null) {
+            startDownload(results[resultIndex].url)
+            return
+        }
+
+        val overField = isOver(x + PAD, y + INPUT_ROW_Y, fieldW, FIELD_H, mx, my)
+        inputField.isFocused = overField
+        if (overField) inputField.mouseClicked(click, double)
     }
 
     override fun onKeyPressed(input: KeyInput): Boolean {
-        if (input.key == GLFW.GLFW_KEY_ENTER) {
-            hide()
+        if (input.key() == GLFW.GLFW_KEY_ENTER) {
+            val value = inputField.text.trim()
+            if (value.isBlank()) hide() else onAction()
             return true
         }
-        return urlField.keyPressed(input)
+
+        inputField.keyPressed(input)
+        // Consumed either way: keys the field rejects must not reach the screen's shortcuts.
+        return true
     }
 
     override fun onCharTyped(input: CharInput): Boolean {
-        return urlField.charTyped(input)
+        inputField.charTyped(input)
+        return true
     }
 
+    private fun isOver(x1: Int, y1: Int, w: Int, h: Int, mx: Int, my: Int): Boolean =
+        mx in x1 until x1 + w && my in y1 until y1 + h
+
+    // Index into [results] for a click at the given position.
+    private fun resultIndexAt(mx: Int, my: Int): Int? {
+        if (results.isEmpty()) return null
+
+        val rowX = x + PAD
+        val rowW = overlayWidth - PAD * 2
+        if (mx !in rowX until rowX + rowW) return null
+
+        val offset = my - (y + RESULTS_TOP)
+        if (offset < 0) return null
+
+        val index = offset / RESULT_H
+        if (index >= MAX_RESULTS || index !in results.indices) return null
+
+        return index
+    }
+
+    // ── Rendering ───────────────────────────────────────────────────────────────
+
     override fun renderContent(context: DrawContext, mouseX: Int, mouseY: Int, delta: Float) {
-        // Title
-        titleLabel.setPosition(screenWidth / 2 - 50, y + 8)
-        titleLabel.render(context, mouseX, mouseY, delta)
-        // URL input
-        if (urlField.text == "") {
-            urlField.setSuggestion("Paste YouTube / media URL")
+        val theme = ThemeManager.current
+        val fieldX = x + PAD
+        val link = looksLikeLink(inputField.text.trim())
+
+        // Label follows the input, so the single button always names what it will do.
+        actionButton.message = if (link) DOWNLOAD_LABEL else SEARCH_LABEL
+        actionButton.tooltip = if (link) {
+            Text.literal("Download this link\n into the selected category")
         } else {
-            urlField.setSuggestion("")
+            Text.literal("Search YouTube\n for this title")
         }
 
-        urlField.render(context, mouseX, mouseY, delta)
-        downloadButton.render(context, mouseX, mouseY, delta)
-        openFolderButton.render(context, mouseX, mouseY, delta)
+        context.drawText(font, title.copy().formatted(Formatting.BOLD), fieldX, y + 11, theme.textPrimary, false)
+
+        FlatField.drawBackground(context, fieldX, y + INPUT_ROW_Y, fieldW, FIELD_H, inputField.isFocused)
+        val placeholder = if (expanded) "Paste a link, or search a title..." else "Link or search..."
+        drawPlaceholder(context, inputField.text, placeholder, fieldX, y + INPUT_ROW_Y)
+        inputField.render(context, mouseX, mouseY, delta)
+
+        renderResults(context, mouseX, mouseY)
+
+        closeButton.render(context, mouseX, mouseY, font, screenWidth, screenHeight, drawTooltip = false)
+        folderButton.render(context, mouseX, mouseY, font, screenWidth, screenHeight, drawTooltip = false)
+        actionButton.render(context, mouseX, mouseY, font, screenWidth, screenHeight, drawTooltip = false)
+
+        // Hints last so nothing can paint over them
+        closeButton.renderTooltip(context, font, screenWidth, screenHeight)
+        folderButton.renderTooltip(context, font, screenWidth, screenHeight)
+        actionButton.renderTooltip(context, font, screenWidth, screenHeight)
+    }
+
+    private fun renderResults(context: DrawContext, mouseX: Int, mouseY: Int) {
+        val theme = ThemeManager.current
+        val rowX = x + PAD
+        val rowW = overlayWidth - PAD * 2
+        val firstRowY = y + RESULTS_TOP
+
+        when {
+            searching -> {
+                drawStatusLine(context, "Searching YouTube...", rowX, firstRowY, theme.textSecondary)
+                return
+            }
+            searchFailed -> {
+                drawStatusLine(context, "Search failed - see yt-dlp.log", rowX, firstRowY, theme.danger)
+                return
+            }
+            !hasSearched -> return
+            results.isEmpty() -> {
+                drawStatusLine(context, "No results", rowX, firstRowY, theme.textDisabled)
+                return
+            }
+        }
+
+        val hoveredIndex = resultIndexAt(mouseX, mouseY)
+
+        results.take(MAX_RESULTS).forEachIndexed { index, result ->
+            val rowY = firstRowY + index * RESULT_H
+
+            if (index == hoveredIndex) {
+                PanelRenderer.fillRounded(context, rowX, rowY, rowX + rowW, rowY + RESULT_H, theme.hoverWash)
+            }
+
+            val duration = formatDuration(result.durationSeconds)
+            val durationW = if (duration.isEmpty()) 0 else font.getWidth(duration)
+            val maxTitleW = (rowW - durationW - 16).coerceAtLeast(20)
+
+            var label = result.title
+            if (font.getWidth(label) > maxTitleW) {
+                label = font.trimToWidth(label, maxTitleW - 8) + "…"
+            }
+
+            val textY = rowY + (RESULT_H - 8) / 2 + 1
+            context.drawText(font, label, rowX + 4, textY, theme.textPrimary, false)
+
+            if (duration.isNotEmpty()) {
+                context.drawText(font, duration, rowX + rowW - 4 - durationW, textY, theme.textSecondary, false)
+            }
+        }
+    }
+
+    private fun drawStatusLine(
+        context: DrawContext,
+        text: String,
+        rowX: Int,
+        rowY: Int,
+        color: Int
+    ) {
+        context.drawText(font, text, rowX + 2, rowY + (RESULT_H - 8) / 2 + 1, color, false)
+    }
+
+    private fun drawPlaceholder(
+        context: DrawContext,
+        value: String,
+        text: String,
+        fieldX: Int,
+        fieldY: Int
+    ) {
+        if (value.isNotEmpty()) return
+
+        // The idle card is narrow, so trim rather than let a long hint run over the field's edge.
+        val maxW = fieldW - FlatField.PAD_X * 2
+        val label = if (font.getWidth(text) > maxW) font.trimToWidth(text, maxW - 8) + "…" else text
+
+        context.drawText(
+            font, label,
+            fieldX + FlatField.PAD_X, fieldY + (FIELD_H - 8) / 2,
+            ThemeManager.current.textDisabled, false
+        )
+    }
+
+    // "3:59" for songs, "1:02:03" for the long ones; live streams report no length at all.
+    private fun formatDuration(seconds: Int): String {
+        if (seconds <= 0) return ""
+
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val s = seconds % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
     }
 }

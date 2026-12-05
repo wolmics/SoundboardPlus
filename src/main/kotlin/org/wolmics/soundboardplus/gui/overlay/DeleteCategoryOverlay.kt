@@ -1,12 +1,13 @@
 package org.wolmics.soundboardplus.gui.overlay
 
-import net.minecraft.client.gui.Click
-import net.minecraft.client.gui.DrawContext
-import net.minecraft.client.gui.tooltip.Tooltip
-import net.minecraft.client.gui.widget.ButtonWidget
-import net.minecraft.client.gui.widget.TextWidget
-import net.minecraft.text.Text
 import net.minecraft.util.Formatting
+import net.minecraft.client.gui.DrawContext
+import net.minecraft.client.gui.widget.TextWidget
+import net.minecraft.client.gui.Click
+import net.minecraft.text.Text
+import org.wolmics.soundboardplus.gui.components.ButtonVariant
+import org.wolmics.soundboardplus.gui.components.ThemedButton
+import org.wolmics.soundboardplus.util.ToastRenderer
 
 class DeleteCategoryOverlay(
     ctx: OverlayContext,
@@ -17,47 +18,46 @@ class DeleteCategoryOverlay(
 
     private var category = ""
 
-    private val titleWidget = TextWidget(title, textRenderer)
-    private val categoryName = TextWidget(Text.literal(category), textRenderer)
+    private val titleWidget = TextWidget(title, font)
+    private val categoryName = TextWidget(Text.literal(category), font)
     private val warningWidget = TextWidget(
         Text.literal("This cannot be undone").formatted(Formatting.GRAY, Formatting.ITALIC),
-        textRenderer
+        font
     )
 
-    private val cancelButton = ButtonWidget.builder(Text.literal("Cancel")) {
+    private val cancelButton = ThemedButton(
+        x, y + overlayHeight - 26, BUTTON_WIDTH, BUTTON_HEIGHT,
+        Text.literal("Cancel")
+    ) {
         onDismiss?.invoke()
         hide()
     }
-        .position(buttonRowStartX(), y + overlayHeight - 26)
-        .size(BUTTON_WIDTH, BUTTON_HEIGHT)
-        .build()
 
-    private val deleteButton = ButtonWidget.builder(
-        Text.literal("Delete").withColor(0xFF5555)
+    private val deleteButton = ThemedButton(
+        x + BUTTON_WIDTH + BUTTON_GAP, y + overlayHeight - 26, BUTTON_WIDTH, BUTTON_HEIGHT,
+        Text.literal("Delete"),
+        variant = ButtonVariant.DANGER
     ) {
-        onConfirm(category)
-        hide()
+        if (category == "default") {
+            ToastRenderer.showText(Text.literal("This category is a default category."))
+        } else {
+            onConfirm(category)
+            hide()
+        }
+    }.apply {
+        tooltip = Text.literal("This will delete all sounds in the category!")
     }
-        .position(buttonRowStartX() + BUTTON_WIDTH + BUTTON_GAP, y + overlayHeight - 26)
-        .size(BUTTON_WIDTH, BUTTON_HEIGHT)
-        .tooltip(
-            Tooltip.of(
-                Text.literal("This will delete all sounds in the category!")
-                    .withColor(0xFF5555)
-            )
-        )
-        .build()
 
-    init {
+    override fun layout() {
         titleWidget.setPosition(getMid(titleWidget.message), y + 12)
         categoryName.setPosition(getMid(categoryName.message), y + 32)
         warningWidget.setPosition(getMid(warningWidget.message), y + 52)
 
-        cancelButton.isFocused = true
+        val buttonY = y + overlayHeight - 26
+        val buttonX = x + overlayWidth / 2 - (BUTTON_WIDTH * 2 + BUTTON_GAP) / 2
+        cancelButton.setPosition(buttonX, buttonY)
+        deleteButton.setPosition(buttonX + BUTTON_WIDTH + BUTTON_GAP, buttonY)
     }
-
-    private fun buttonRowStartX(): Int =
-        screenWidth / 2 - (BUTTON_WIDTH * 2 + BUTTON_GAP) / 2
 
     fun setCategory(category: String) {
         this.category = category
@@ -72,8 +72,8 @@ class DeleteCategoryOverlay(
         categoryName.render(context, mouseX, mouseY, delta)
         warningWidget.render(context, mouseX, mouseY, delta)
 
-        cancelButton.render(context, mouseX, mouseY, delta)
-        deleteButton.render(context, mouseX, mouseY, delta)
+        cancelButton.render(context, mouseX, mouseY, font, screenWidth, screenHeight)
+        deleteButton.render(context, mouseX, mouseY, font, screenWidth, screenHeight)
     }
 
     override fun onMouseClicked(click: Click, double: Boolean) {

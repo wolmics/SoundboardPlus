@@ -2,6 +2,7 @@ package org.wolmics.soundboardplus.config
 
 import kotlinx.serialization.Serializable
 import org.wolmics.soundboardplus.AudioDecoder
+import org.wolmics.soundboardplus.gui.theme.WindowGeometry
 
 @Serializable
 data class ConfigData(
@@ -21,5 +22,10 @@ data class ConfigData(
     val categories: MutableList<String> = mutableListOf(),
 
     var ytDlpPath: String = "",
-    var ffmpegPath: String = ""
+    var ffmpegPath: String = "",
+    var denoPath: String = "",
+    var autoUpdateDependencies: Boolean = true,
+
+    // Last window geometry of the soundboard card. null = never saved (opens centered, default size).
+    var window: WindowGeometry? = null
 )

@@ -3,13 +3,13 @@ package org.wolmics.soundboardplus.integration
 import com.terraformersmc.modmenu.api.ConfigScreenFactory
 import com.terraformersmc.modmenu.api.ModMenuApi
 import net.minecraft.client.gui.screen.Screen
-import org.wolmics.soundboardplus.gui.SoundboardConfigScreen
+import org.wolmics.soundboardplus.gui.SoundboardScreen
 
 class ModMenuIntegration : ModMenuApi {
 
     override fun getModConfigScreenFactory(): ConfigScreenFactory<*> {
         return ConfigScreenFactory { parent: Screen? ->
-            SoundboardConfigScreen(parent)
+            SoundboardScreen(parent, openConfig = true)
         }
     }
 

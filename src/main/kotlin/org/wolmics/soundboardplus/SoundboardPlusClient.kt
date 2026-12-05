@@ -9,28 +9,38 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
 import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents
 import net.fabricmc.loader.api.FabricLoader
+import net.minecraft.client.MinecraftClient
 import net.minecraft.client.option.KeyBinding
 import net.minecraft.util.Identifier
+import org.lwjgl.glfw.GLFW
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.wolmics.soundboardplus.config.SoundboardConfig
 import org.wolmics.soundboardplus.gui.SoundboardScreen
-import org.lwjgl.glfw.GLFW
 import org.wolmics.soundboardplus.util.KeyEventBus
 import org.wolmics.soundboardplus.util.ToastRenderer
+import org.wolmics.soundboardplus.voice.LocalVoiceBackend
+import org.wolmics.soundboardplus.voice.PlasmoVoiceBackend
+import org.wolmics.soundboardplus.voice.VoiceBackendRegistry
 import java.io.File
+import java.util.concurrent.CompletableFuture
 
-class SimpleSoundboardClient : ClientModInitializer {
+class SoundboardPlusClient : ClientModInitializer {
 
     companion object {
 
         const val MOD_ID = "soundboardplus"
 
-        val KEY_CATEGORY: KeyBinding.Category = KeyBinding.Category.create(Identifier.of(MOD_ID, "main"))
+        private val logger: Logger = LoggerFactory.getLogger(MOD_ID)
+
+        val KEY_CATEGORY: KeyBinding.Category = KeyBinding.Category.create(
+            Identifier.of(MOD_ID, "main")
+        )
 
         lateinit var OPEN_GUI_KEY: KeyBinding
         lateinit var PAUSE_PLAYBACK_KEY: KeyBinding
 
         val soundDir = File(FabricLoader.getInstance().gameDir.toFile(), "soundboard")
-        val modDir = File(FabricLoader.getInstance().gameDir.toFile(), "soundboard")
         val modDependencyDir = File(FabricLoader.getInstance().gameDir.toFile(), "soundboard-dependencies")
     }
 
@@ -42,7 +52,6 @@ class SimpleSoundboardClient : ClientModInitializer {
                 KEY_CATEGORY
             )
         )
-
         PAUSE_PLAYBACK_KEY = KeyBindingHelper.registerKeyBinding(
             KeyBinding(
                 "key.$MOD_ID.pause",
@@ -54,30 +63,52 @@ class SimpleSoundboardClient : ClientModInitializer {
         if (!soundDir.exists())
             soundDir.mkdirs()
 
-        if (!modDir.exists())
-            modDir.mkdirs()
-
         if (!modDependencyDir.exists())
             modDependencyDir.mkdirs()
 
         SoundboardConfig.load()
 
+        VoiceBackendRegistry.register(LocalVoiceBackend)
+        LocalVoiceBackend.start()
+
+        // Plasmo Voice is optional too. Only initialized when the mod is installed.
+        if (FabricLoader.getInstance().isModLoaded("plasmovoice")) {
+            try {
+                PlasmoVoiceBackend.install()
+            } catch (t: Throwable) {
+                System.err.println("[Soundboard+] Plasmo Voice support failed to load: ${t.message}")
+            }
+        }
+
+        if (SoundboardConfig.data.autoUpdateDependencies) {
+            logger.info("Scheduling the dependency update check")
+            CompletableFuture.runAsync {
+                try {
+                    YtDlpManager().autoUpdateDependencies()
+                } catch (t: Throwable) {
+                    logger.error("Dependency update check crashed", t)
+                }
+            }
+        } else {
+            logger.info("Dependency update check disabled in the config")
+        }
+
+        // Path 1: normal gameplay, no GUI open
         HudElementRegistry.attachElementBefore(
             VanillaHudElements.CHAT,
             Identifier.of(MOD_ID, "toast_hud")
         ) { context, _ -> ToastRenderer.render(context) }
 
+        // Path 2: any GUI open, drawn after blur so it's unblurred and on top
         ScreenEvents.AFTER_INIT.register { _, screen, _, _ ->
             ScreenEvents.afterRender(screen).register { _, context, mouseX, mouseY, _ ->
                 ToastRenderer.render(context)
             }
 
-            ScreenMouseEvents.beforeMouseClick(screen).register { _, mouseButtonEvent ->
-                ToastRenderer.mouseClicked(mouseButtonEvent.x(), mouseButtonEvent.y())
-            }
+            ScreenMouseEvents.beforeMouseClick(screen).register {screen, mouseButtonEvent -> ToastRenderer.mouseClicked(mouseButtonEvent.x(), mouseButtonEvent.y()) }
         }
 
-        ClientTickEvents.END_CLIENT_TICK.register { client ->
+        ClientTickEvents.END_CLIENT_TICK.register { client: MinecraftClient ->
             if (client.player == null) return@register
 
             if (OPEN_GUI_KEY.wasPressed()) {
@@ -92,6 +123,7 @@ class SimpleSoundboardClient : ClientModInitializer {
         }
 
         ClientLifecycleEvents.CLIENT_STOPPING.register {
+            LocalVoiceBackend.stop()
             SoundboardConfig.save()
         }
     }

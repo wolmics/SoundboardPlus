@@ -1,17 +1,16 @@
 package org.wolmics.soundboardplus.gui
 
-import net.minecraft.client.MinecraftClient
+import net.minecraft.util.Formatting
 import net.minecraft.client.gui.DrawContext
-import net.minecraft.client.gui.screen.Screen
-import net.minecraft.client.gui.tooltip.Tooltip
 import net.minecraft.client.gui.widget.ButtonWidget
 import net.minecraft.client.gui.widget.TextWidget
+import net.minecraft.client.gui.tooltip.Tooltip
+import net.minecraft.client.gui.screen.Screen
 import net.minecraft.text.Text
-import net.minecraft.util.Formatting
 import net.minecraft.util.Util
+import org.lwjgl.util.tinyfd.TinyFileDialogs
 import org.wolmics.soundboardplus.YtDlpManager
 import java.util.concurrent.CompletableFuture
-import org.lwjgl.util.tinyfd.TinyFileDialogs
 import org.wolmics.soundboardplus.AudioDecoder
 import org.wolmics.soundboardplus.SoundboardAudioSystem
 import org.wolmics.soundboardplus.config.SoundboardConfig
@@ -24,8 +23,9 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
     private val buttonWidth = 110
     private val buttonHeight = 20
     private val buttonGap = 4
-    private val headerHeight = 40   // title + subtitle + divider
-    private val dangerGap = 6       // extra breathing room before a destructive action
+    private val headerHeight = 40            // title + subtitle + divider
+    private val headerHeightWithVersion = 48 // plus a line for the installed version
+    private val dangerGap = 6                // extra breathing room before a destructive action
 
     private val colorBackground = 0x80404040.toInt()
     private val colorOutline = 0xFFAAAAAA.toInt()
@@ -35,10 +35,14 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
 
     private var currentAudioDecoder: AudioDecoder = SoundboardAudioSystem.getAudioDecoder()
 
+    private enum class Tool { YT_DLP, FFMPEG, DENO }
+
     private data class Panel(
         val x: Int,
         val y: Int,
         val height: Int,
+        val header: Int,
+        val tool: Tool?,
         val dangerDividerY: Int?
     )
 
@@ -51,6 +55,8 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
 
     private val panels = mutableListOf<Panel>()
 
+    private val versions = mutableMapOf<Tool, Text>()
+
     override fun init() {
         addDrawableChild(ButtonWidget.builder(Text.literal("Back")) { close() }
             .position(width / 2 - 100, height - 30)
@@ -59,15 +65,17 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
         )
 
         panels.clear()
-        val totalWidth = 3 * panelWidth + 2 * panelGap
+        versions.clear()
+        val totalWidth = 4 * panelWidth + 3 * panelGap
         val startX = width / 2 - totalWidth / 2
-        val columnX = IntArray(3) { startX + it * (panelWidth + panelGap) }
+        val columnX = IntArray(4) { startX + it * (panelWidth + panelGap) }
         val panelY = 50
 
         buildPanel(
             title = "yt-dlp",
             subtitle = "Video downloader",
             x = columnX[0], y = panelY,
+            tool = Tool.YT_DLP,
             buttons = listOf(
                 ButtonSpec("Update") { onYtDlpUpdate() },
                 ButtonSpec("Update to Nightly") { onYtDlpUpdateNightly() },
@@ -81,6 +89,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             title = "ffmpeg",
             subtitle = "Audio converter",
             x = columnX[1], y = panelY,
+            tool = Tool.FFMPEG,
             buttons = listOf(
                 ButtonSpec("Update") { onFfmpegUpdate() },
                 ButtonSpec("Set custom path") { onFfmpegSetCustomPath() },
@@ -89,9 +98,21 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
         )
 
         buildPanel(
+            title = "Deno",
+            subtitle = "yt-dlp JS runtime",
+            x = columnX[2], y = panelY,
+            tool = Tool.DENO,
+            buttons = listOf(
+                ButtonSpec("Update") { onDenoUpdate() },
+                ButtonSpec("Set custom path") { onDenoSetCustomPath() },
+                ButtonSpec("Uninstall", danger = true) { onDenoUninstall() }
+            )
+        )
+
+        buildPanel(
             title = "Audio Decoder",
             subtitle = "Decoding backend",
-            x = columnX[2], y = panelY,
+            x = columnX[3], y = panelY,
             buttons = listOf(
                 ButtonSpec(
                     label = currentAudioDecoder.displayName,
@@ -99,6 +120,8 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
                 ) { btn -> cycleAudioDecoder(btn) }
             )
         )
+
+        refreshVersions()
     }
 
     override fun render(context: DrawContext, mouseX: Int, mouseY: Int, delta: Float) {
@@ -112,10 +135,12 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
 
         // Divider under the header
         context.fill(
-            panel.x + 4, panel.y + headerHeight - 4,
-            panel.x + panelWidth - 4, panel.y + headerHeight - 3,
+            panel.x + 4, panel.y + panel.header - 4,
+            panel.x + panelWidth - 4, panel.y + panel.header - 3,
             colorDivider
         )
+
+        panel.tool?.let { drawVersionLine(context, panel, it) }
 
         // Divider that separates the destructive action from the rest
         panel.dangerDividerY?.let { y ->
@@ -123,7 +148,15 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
         }
     }
 
-    private fun buildPanel(title: String, subtitle: String, x: Int, y: Int, buttons: List<ButtonSpec>) {
+    private fun buildPanel(
+        title: String,
+        subtitle: String,
+        x: Int,
+        y: Int,
+        tool: Tool? = null,
+        buttons: List<ButtonSpec>
+    ) {
+        val header = if (tool == null) headerHeight else headerHeightWithVersion
         val titleWidget = TextWidget(Text.literal(title).formatted(Formatting.BOLD), textRenderer)
         titleWidget.setPosition(x + panelWidth / 2 - titleWidget.width / 2, y + 6)
         addDrawableChild(titleWidget)
@@ -136,7 +169,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
         addDrawableChild(subtitleWidget)
 
         var dangerDividerY: Int? = null
-        var buttonY = y + headerHeight
+        var buttonY = y + header
         var lastButton: ButtonWidget? = null
 
         for (spec in buttons) {
@@ -163,12 +196,62 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             buttonY += buttonHeight + buttonGap
         }
 
-        val panelHeight = (lastButton?.let { it.y + it.height } ?: (y + headerHeight)) - y + 5
-        panels += Panel(x, y, panelHeight, dangerDividerY)
+        val panelHeight = (lastButton?.let { it.y + it.height } ?: (y + header)) - y + 5
+        panels += Panel(x, y, panelHeight, header, tool, dangerDividerY)
     }
 
     override fun close() {
-        MinecraftClient.getInstance().setScreen(parent)
+        client.setScreen(parent)
+    }
+
+    // --- installed versions ---
+    private fun refreshVersions() {
+        versions.clear()
+
+        CompletableFuture.supplyAsync {
+            Triple(ytDlpManager.ytDlpVersion(), ytDlpManager.ffmpegVersion(), ytDlpManager.denoVersion())
+        }.thenAccept { (ytDlp, ffmpeg, deno) ->
+            client.execute {
+                setVersion(Tool.YT_DLP, ytDlp)
+                setVersion(Tool.FFMPEG, ffmpeg)
+                setVersion(Tool.DENO, deno)
+            }
+        }.exceptionally {
+            client.execute {
+                setVersion(Tool.YT_DLP, "Unable to resolve")
+                setVersion(Tool.FFMPEG, "Unable to resolve")
+                setVersion(Tool.DENO, "Unable to resolve")
+            }
+            null
+        }
+    }
+
+    private fun setVersion(tool: Tool, version: String?) {
+        versions[tool] = if (version == null) {
+            Text.literal("Not installed").formatted(Formatting.DARK_GRAY, Formatting.ITALIC)
+        } else {
+            Text.literal(fitWidth("Version $version")).formatted(Formatting.GRAY)
+        }
+    }
+
+    private fun drawVersionLine(context: DrawContext, panel: Panel, tool: Tool) {
+        val label = versions[tool]
+            ?: Text.literal("Checking...").formatted(Formatting.DARK_GRAY, Formatting.ITALIC)
+
+        context.drawText(
+            textRenderer, label,
+            panel.x + panelWidth / 2 - textRenderer.getWidth(label) / 2,
+            panel.y + 30,
+            0xFFFFFFFF.toInt(), false
+        )
+    }
+
+    // FFmpeg build tags are wide, so trim to the panel width.
+    private fun fitWidth(text: String, maxWidth: Int = panelWidth - 8): String {
+        if (textRenderer.getWidth(text) <= maxWidth) return text
+        var cut = text
+        while (cut.isNotEmpty() && textRenderer.getWidth("$cut\u2026") > maxWidth) cut = cut.dropLast(1)
+        return "$cut\u2026"
     }
 
     // --- ffmpeg actions ---
@@ -181,7 +264,9 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             } else {
                 ToastRenderer.showText("Failed to update FFmpeg...", 3000)
             }
+            client.execute { refreshVersions() }
         }
+
     }
 
     private fun onFfmpegUninstall() {
@@ -193,6 +278,48 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             } else {
                 ToastRenderer.showText("Failed to uninstall FFmpeg...", 3000)
             }
+            client.execute { refreshVersions() }
+        }
+    }
+
+    // --- Deno actions ---
+    private fun onDenoUpdate() {
+        ToastRenderer.showText("Updating Deno...", 3000)
+        CompletableFuture.runAsync {
+            val success = ytDlpManager.updateDeno()
+            if (success) {
+                ToastRenderer.showText("Deno updated successfully!", 3000)
+            } else {
+                ToastRenderer.showText("Failed to update Deno...", 3000)
+            }
+            client.execute { refreshVersions() }
+        }
+    }
+
+    private fun onDenoUninstall() {
+        ToastRenderer.showText("Uninstalling Deno...", 3000)
+        CompletableFuture.runAsync {
+            val success = ytDlpManager.uninstallDeno()
+            if (success) {
+                ToastRenderer.showText("Deno uninstalled successfully!", 3000)
+            } else {
+                ToastRenderer.showText("Failed to uninstall Deno...", 3000)
+            }
+            client.execute { refreshVersions() }
+        }
+    }
+
+    private fun onDenoSetCustomPath() {
+        browseAndSetPath("Select deno executable") { path ->
+            val valid = ytDlpManager.setDenoPath(path)
+            val message = if (valid) {
+                Text.literal("Deno path set successfully!").formatted(Formatting.GREEN)
+            } else {
+                Text.literal("Invalid Deno path.").formatted(Formatting.RED)
+            }
+            ToastRenderer.showText(message, 3000)
+            client.execute { refreshVersions() }
+            return@browseAndSetPath true
         }
     }
 
@@ -206,6 +333,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             }
 
             ToastRenderer.showText(message, 3000)
+            client.execute { refreshVersions() }
             return@browseAndSetPath true
         }
     }
@@ -220,6 +348,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             } else {
                 ToastRenderer.showText("Failed to update yt-dlp...", 3000)
             }
+            client.execute { refreshVersions() }
         }
     }
 
@@ -232,6 +361,7 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             } else {
                 ToastRenderer.showText("Failed to update yt-dlp nightly...", 3000)
             }
+            client.execute { refreshVersions() }
         }
     }
 
@@ -244,12 +374,15 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             } else {
                 ToastRenderer.showText("Failed to uninstall yt-dlp...", 3000)
             }
+            client.execute { refreshVersions() }
         }
     }
 
     private fun onYtDlpOpenLogs() {
-        Util.getOperatingSystem().open(ytDlpManager.logFile)
-        ToastRenderer.showText("Opened yt-dlp log file.", 3000)
+        CompletableFuture.runAsync {
+            Util.getOperatingSystem().open(ytDlpManager.logFile.toPath())
+            ToastRenderer.showText("Opened yt-dlp log file.", 3000)
+        }
     }
 
     private fun onYtDlpSetCustomPath() {
@@ -258,9 +391,10 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             val message = if (valid) {
                 Text.literal("yt-dlp path set successfully!").formatted(Formatting.GREEN)
             } else {
-                Text.literal("Invalid yt-dlp path").formatted(Formatting.RED)
+                Text.literal("Invalid yt-dlp path.").formatted(Formatting.RED)
             }
             ToastRenderer.showText(message, 3000)
+            client.execute { refreshVersions() }
             return@browseAndSetPath true
         }
     }
@@ -281,8 +415,9 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
             ToastRenderer.showText(message, 3000)
         }
     }
+
     // --- Audio Decoder actions ---
-    private val decoderTooltip: Tooltip = Tooltip.of(
+        private val decoderTooltip: Tooltip = Tooltip.of(
         Text.literal("Automatic")
             .formatted(Formatting.GREEN)
             .append(Text.literal(": Automatically chooses between Simple Voice Chat Decoder and JLayer.")
@@ -306,5 +441,6 @@ class DebugScreen(private val parent: Screen?) : Screen(Text.literal("Debug Scre
 
         SoundboardAudioSystem.setAudioDecoder(currentAudioDecoder)
         SoundboardConfig.data.selectedAudioDecoder = currentAudioDecoder
+        SoundboardConfig.save()
     }
 }
