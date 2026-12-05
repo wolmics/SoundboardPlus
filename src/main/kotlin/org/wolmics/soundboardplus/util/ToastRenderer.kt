@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.network.chat.Component
+import org.wolmics.soundboardplus.gui.theme.ThemeManager
 import kotlin.math.abs
 
 
@@ -12,16 +13,7 @@ object ToastRenderer {
     private val TITLE: Component = Component.literal("Soundboard+")
     private val CLOSE_TEXT: Component = Component.literal("x")
 
-    // Style
-    private const val COLOR_BACKGROUND = 0xFF20281F.toInt() // dark, barely-green panel
-    private const val COLOR_BORDER = 0xFF3E8F63.toInt()     // saturated green outline
-    private const val COLOR_ACCENT = 0xFF63E69A.toInt()     // title text
-    private const val COLOR_PROGRESS_TRACK = 0xFF404040.toInt()
-    private const val COLOR_PROGRESS_FILL = 0xFF63E69A.toInt()
-    private const val COLOR_TEXT_SECONDARY = 0xFFAAAAAA.toInt()
-    private const val COLOR_TEXT_PRIMARY = 0xFFECECEC.toInt()
-
-    private const val BACKGROUND_ALPHA = 0.80f
+    // Colors come from the active soundboard theme, so a toast reads as part of the same UI.
     private const val HOVER_LIGHTEN = 0.18f
 
     // Layout
@@ -250,21 +242,25 @@ object ToastRenderer {
         val y = entry.animatedY?.toInt() ?: return
         val font = Minecraft.getInstance().font
 
+        val theme = ThemeManager.current
+
         val hovered = mouseX >= x && mouseX <= x + WIDTH && mouseY >= y && mouseY <= y + HEIGHT
-        val bgColor = if (hovered) lighten(COLOR_BACKGROUND) else COLOR_BACKGROUND
-        val borderColor = if (hovered) lighten(COLOR_BORDER) else COLOR_BORDER
+        val bgColor = if (hovered) lighten(theme.tooltipBg) else theme.tooltipBg
+        val borderColor = if (hovered) lighten(theme.panelBorder) else theme.panelBorder
 
         // NOTE: outline takes (x, y, width, height, color) like vanilla
         // GuiGraphics.renderOutline — NOT corner coordinates like fill does.
-        graphics.fill(x, y, x + WIDTH, y + HEIGHT, withAlpha(bgColor, BACKGROUND_ALPHA))
+        graphics.fill(x, y, x + WIDTH, y + HEIGHT, bgColor)
         graphics.outline(x, y, WIDTH, HEIGHT, borderColor)
+        // Same accent stripe the panels carry, drawn over the top border.
+        graphics.fill(x, y, x + WIDTH, y + 2, theme.accent)
 
-        graphics.text(font, TITLE, x + PADDING, y + PADDING, COLOR_ACCENT, false)
+        graphics.text(font, TITLE, x + PADDING, y + PADDING, theme.accent, false)
 
         val closeWidth = font.width(CLOSE_TEXT)
         val closeX = x + WIDTH - PADDING - closeWidth
         val closeY = y + PADDING
-        graphics.text(font, CLOSE_TEXT, closeX, closeY, COLOR_TEXT_SECONDARY, false)
+        graphics.text(font, CLOSE_TEXT, closeX, closeY, theme.textSecondary, false)
         entry.closeBounds = intArrayOf(closeX - 3, closeY - 2, closeX + closeWidth + 3, closeY + font.lineHeight + 2)
 
         val contentTop = y + PADDING + font.lineHeight + 3
@@ -277,7 +273,7 @@ object ToastRenderer {
                 val totalHeight = lines.size * font.lineHeight
                 var messageY = contentTop + ((contentBottom - contentTop - totalHeight) / 2).coerceAtLeast(0)
                 for (line in lines) {
-                    graphics.text(font, Component.literal(line), x + PADDING, messageY, COLOR_TEXT_PRIMARY, false)
+                    graphics.text(font, Component.literal(line), x + PADDING, messageY, theme.textPrimary, false)
                     messageY += font.lineHeight
                 }
             }
@@ -286,26 +282,21 @@ object ToastRenderer {
                 val lines = wrapText(font, toast.message.string, maxTextWidth)
                 var messageY = contentTop
                 for (line in lines) {
-                    graphics.text(font, Component.literal(line), x + PADDING, messageY, COLOR_TEXT_PRIMARY, false)
+                    graphics.text(font, Component.literal(line), x + PADDING, messageY, theme.textPrimary, false)
                     messageY += font.lineHeight
                 }
 
                 val barX = x + PADDING
                 val barY = contentBottom - PROGRESS_BAR_HEIGHT
                 val barWidth = WIDTH - PADDING * 2
-                graphics.fill(barX, barY, barX + barWidth, barY + PROGRESS_BAR_HEIGHT, COLOR_PROGRESS_TRACK)
+                graphics.fill(barX, barY, barX + barWidth, barY + PROGRESS_BAR_HEIGHT, theme.panelBorder)
 
                 val filled = (barWidth * toast.progress).toInt()
                 if (filled > 0) {
-                    graphics.fill(barX, barY, barX + filled, barY + PROGRESS_BAR_HEIGHT, COLOR_PROGRESS_FILL)
+                    graphics.fill(barX, barY, barX + filled, barY + PROGRESS_BAR_HEIGHT, theme.accent)
                 }
             }
         }
-    }
-
-    private fun withAlpha(color: Int, alpha: Float): Int {
-        val a = (((color ushr 24) and 0xFF) * alpha).toInt().coerceIn(0, 255)
-        return (a shl 24) or (color and 0x00FFFFFF)
     }
 
     private fun lighten(color: Int, amount: Float = HOVER_LIGHTEN): Int {
