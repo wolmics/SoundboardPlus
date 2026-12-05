@@ -5,24 +5,28 @@ import de.maxhenkel.voicechat.api.VoicechatPlugin
 import de.maxhenkel.voicechat.api.events.ClientVoicechatConnectionEvent
 import de.maxhenkel.voicechat.api.events.EventRegistration
 import de.maxhenkel.voicechat.api.events.MergeClientSoundEvent
-import org.wolmics.soundboardplus.SimpleSoundboardClient
-import org.wolmics.soundboardplus.SoundboardAudioSystem
+import org.wolmics.soundboardplus.SoundboardPlusClient
+import org.wolmics.soundboardplus.voice.SimpleVoiceChatBackend
+import org.wolmics.soundboardplus.voice.VoiceBackendRegistry
 
 class SoundboardPlugin : VoicechatPlugin {
 
-    override fun getPluginId(): String = "${SimpleSoundboardClient.MOD_ID}_plugin"
+    private val backend = SimpleVoiceChatBackend()
+
+    override fun getPluginId(): String = "${SoundboardPlusClient.MOD_ID}_plugin"
 
     override fun initialize(api: VoicechatApi) {
-        SoundboardAudioSystem.initialize(api)
+        backend.initialize(api)
+        VoiceBackendRegistry.register(backend)
     }
 
     override fun registerEvents(registration: EventRegistration) {
         registration.registerEvent(ClientVoicechatConnectionEvent::class.java) { event ->
-            SoundboardAudioSystem.onClientConnection(event)
+            backend.onClientConnection(event)
         }
 
         registration.registerEvent(MergeClientSoundEvent::class.java) { event ->
-            SoundboardAudioSystem.onMergeSound(event)
+            backend.onMergeSound(event)
         }
     }
 

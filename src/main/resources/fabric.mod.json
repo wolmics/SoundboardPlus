@@ -3,14 +3,13 @@
   "id": "soundboardplus",
   "version": "${version}",
   "name": "Soundboard+",
-  "description": "An enhanced fork of Simple Soundboard by kvxd",
+  "description": "An enhanced Soundboard for Simple Voice Chat and Plasmo Voice!",
   "authors": [
-    "kvxd (Original)",
     "Wolmics"
   ],
   "contact": {
-    "homepage": "https://github.com/wolmics/SoundboardPlus",
-    "issues": "https://github.com/wolmics/SoundboardPlus",
+    "homepage": "https://modrinth.com/mod/soundboardplus",
+    "issues": "https://github.com/wolmics/SoundboardPlus/issues",
     "sources": "https://github.com/wolmics/SoundboardPlus"
   },
   "license": "GPL-3.0",
@@ -18,7 +17,7 @@
   "icon": "assets/soundboardplus/icon.png",
   "entrypoints": {
     "client": [
-      "org.wolmics.soundboardplus.SimpleSoundboardClient"
+      "org.wolmics.soundboardplus.SoundboardPlusClient"
     ],
     "voicechat": [
       "org.wolmics.soundboardplus.integration.SoundboardPlugin"
@@ -31,7 +30,10 @@
     "fabricloader": ">=${loader_version}",
     "fabric-language-kotlin": ">=${kotlin_loader_version}",
     "fabric-api": "*",
-    "minecraft": "${minecraft_version}",
-    "voicechat_api": ">=${voicechat_api_version}"
+    "minecraft": "${minecraft_version}"
+  },
+  "suggests": {
+    "voicechat": ">=${voicechat_api_version}",
+    "plasmovoice": ">=${plasmovoice_api_version}"
   }
 }

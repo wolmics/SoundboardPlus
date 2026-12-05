@@ -1,34 +1,74 @@
 package org.wolmics.soundboardplus.gui.overlay
 
+import com.mojang.blaze3d.platform.InputConstants
+import net.minecraft.ChatFormatting
 import net.minecraft.client.gui.GuiGraphicsExtractor
-import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.EditBox
-import net.minecraft.client.gui.components.StringWidget
 import net.minecraft.client.input.CharacterEvent
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
-import org.lwjgl.glfw.GLFW
+import org.wolmics.soundboardplus.gui.components.ButtonVariant
+import org.wolmics.soundboardplus.gui.components.ThemedButton
+import org.wolmics.soundboardplus.gui.theme.FlatField
+import org.wolmics.soundboardplus.gui.theme.ThemeManager
 
-class CategoryConfigOverlay(ctx: OverlayContext, private val title: Component, private val onConfirm: (String) -> Unit, onDismiss: (() -> Unit)? = null): ScreenOverlay(ctx, overlayWidth = 160, overlayHeight = 80, onDismiss = onDismiss) {
-    private val label = StringWidget(Component.literal("Create Category"), font)
+class CategoryConfigOverlay(
+    ctx: OverlayContext,
+    private val onConfirm: (String) -> Boolean,
+    onDismiss: (() -> Unit)? = null
+) : ScreenOverlay(ctx, overlayWidth = 200, overlayHeight = 92, onDismiss = onDismiss) {
 
-    private val confirmButton = Button.builder(Component.literal("Add")) {
-        onConfirm(categoryNameField.value)
-        hide()
-    }.size(100, 20).pos(0, 0).build()
+    private companion object {
+        const val PAD = 14
+        const val FIELD_Y = 30
+        const val FIELD_H = 18
+    }
 
-    private var categoryNameField: EditBox = EditBox(font, (screenWidth - overlayWidth) / 2 + 10, y + 25, overlayWidth - 20, 20, Component.literal("Enter the category name"))
+    private val fieldX get() = x + PAD
+    private val fieldY get() = y + FIELD_Y
+    private val fieldW get() = overlayWidth - PAD * 2
+
+    private val categoryNameField: EditBox = FlatField.create(
+        font, x + PAD, y + FIELD_Y, overlayWidth - PAD * 2, FIELD_H,
+        Component.literal("Category name")
+    )
+
+    private var error: String? = null
+
+    private val confirmButton = ThemedButton(
+        x + PAD, y + overlayHeight - 30 + 8, overlayWidth - PAD * 2, 18,
+        Component.literal("Create"),
+        variant = ButtonVariant.ACCENT
+    ) {
+        confirm()
+    }
 
     init {
         categoryNameField.setMaxLength(16)
-        categoryNameField.setSuggestion("Enter the category name")
+    }
+
+    private fun confirm() {
+        val name = categoryNameField.value.trim()
+        if (name.isEmpty()) return
+        if (onConfirm(name)) {
+            hide()
+        } else {
+            error = "Already used or invalid name"
+        }
     }
 
     override fun onShow() {
         categoryNameField.value = ""
         categoryNameField.isFocused = true
-        super.onShow()
+        error = null
+    }
+
+    override fun layout() {
+        categoryNameField.setX(fieldX + FlatField.PAD_X)
+        categoryNameField.setY(FlatField.widgetY(fieldY, FIELD_H))
+        categoryNameField.setWidth(fieldW - FlatField.PAD_X * 2)
+        confirmButton.setPosition(x + PAD, y + overlayHeight - 22)
     }
 
     override fun onHide() {
@@ -36,39 +76,56 @@ class CategoryConfigOverlay(ctx: OverlayContext, private val title: Component, p
         super.onHide()
     }
 
-
     override fun renderContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
-        graphics.centeredText(font, title, screenWidth / 2, y + 14, 0xFFFFFF)
+        val theme = ThemeManager.current
 
-        confirmButton.setPosition(screenWidth / 2 - 50, y + overlayHeight - 28)
-        label.setPosition((screenWidth - font.width(label.message)) / 2, y + 8)
+        graphics.text(
+            font, Component.literal("New Category").withStyle(ChatFormatting.BOLD),
+            x + PAD, y + 12, theme.textPrimary, false
+        )
 
+        FlatField.drawBackground(graphics, fieldX, fieldY, fieldW, FIELD_H, categoryNameField.isFocused)
+
+        // Placeholder, drawn by us so it's vertically centered exactly like the typed text.
         if (categoryNameField.value.isEmpty()) {
-            categoryNameField.setSuggestion("Enter the category name")
-        } else {
-            categoryNameField.setSuggestion("")
+            graphics.text(
+                font, "Category name",
+                fieldX + 5, fieldY + (FIELD_H - 8) / 2,
+                theme.textDisabled, false
+            )
+        }
+        categoryNameField.extractRenderState(graphics, mouseX, mouseY, delta)
+
+        error?.let {
+            graphics.text(font, it, fieldX, fieldY + FIELD_H + 6, theme.danger, false)
         }
 
-        label.extractRenderState(graphics, mouseX, mouseY, delta)
-        categoryNameField.extractRenderState(graphics, mouseX, mouseY, delta)
-        confirmButton.extractRenderState(graphics, mouseX, mouseY, delta)
+        confirmButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
     }
 
     override fun onMouseClicked(click: MouseButtonEvent, double: Boolean) {
-        confirmButton.mouseClicked(click, double)
-        categoryNameField.mouseClicked(click, double)
+        if (confirmButton.mouseClicked(click, double)) return
+
+        val mx = click.x.toInt()
+        val my = click.y.toInt()
+        val overField = mx in fieldX until fieldX + fieldW && my in fieldY until fieldY + FIELD_H
+        categoryNameField.isFocused = overField
+        if (overField) categoryNameField.mouseClicked(click, double)
     }
 
     override fun onKeyPressed(input: KeyEvent): Boolean {
-        if (input.key == GLFW.GLFW_KEY_ENTER) {
-            onConfirm(categoryNameField.value)
-            hide()
+        if (input.key == InputConstants.KEY_RETURN) {
+            confirm()
             return true
         }
-        return categoryNameField.keyPressed(input)
+        categoryNameField.keyPressed(input)
+        // Consumed either way: keys the field rejects must not reach the screen's shortcuts.
+        return true
     }
 
     override fun onCharTyped(input: CharacterEvent): Boolean {
-        return categoryNameField.charTyped(input)
+        error = null
+        categoryNameField.charTyped(input)
+        return true
     }
 }

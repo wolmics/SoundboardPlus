@@ -1,6 +1,5 @@
 package org.wolmics.soundboardplus.config
 
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -10,7 +9,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import net.fabricmc.loader.api.FabricLoader
-import org.wolmics.soundboardplus.SimpleSoundboardClient
+import org.wolmics.soundboardplus.SoundboardPlusClient
 import java.io.File
 
 object SoundboardConfig {
@@ -34,25 +33,26 @@ object SoundboardConfig {
         return data.sounds.find { it.id == sound }
     }
 
-    fun save() {
+    fun save(): Boolean {
         try {
             if (!configFile.parentFile.exists()) configFile.parentFile.mkdirs()
             configFile.writeText(json.encodeToString(data))
+            return true
         } catch (e: Exception) {
             e.printStackTrace()
+            return false
         }
     }
 
     fun load() {
-        if (oldConfigFile.exists()) migrateOldConfig()
-        if (!configFile.exists()) return
-
         try {
-            data = json.decodeFromString<ConfigData>(configFile.readText())
+            if (oldConfigFile.exists() && !configFile.exists()) migrateOldConfig()
+            if (!configFile.exists()) return
+
+            val text = configFile.readText()
+            data = json.decodeFromString<ConfigData>(text)
             refresh()
         } catch(e: IllegalArgumentException) {
-            e.printStackTrace()
-        } catch (e: SerializationException) {
             e.printStackTrace()
         } catch (e: Exception) {
             e.printStackTrace()
@@ -88,9 +88,9 @@ object SoundboardConfig {
                 val sound = soundElement.jsonObject
 
                 val filePath = if (categoryName == "default")
-                    File(SimpleSoundboardClient.soundDir, soundName).path
+                    File(SoundboardPlusClient.soundDir, soundName).path
                 else
-                    File(SimpleSoundboardClient.soundDir, "$categoryName/$soundName").path
+                    File(SoundboardPlusClient.soundDir, "$categoryName/$soundName").path
 
                 newData.sounds.add(
                     SoundData(newData.nextId++, soundName.removeSuffix(".mp3"), filePath, categoryName, sound.bool("favorite", false), sound.int("keybind"))
@@ -99,12 +99,13 @@ object SoundboardConfig {
         }
 
         data = newData
-        save()
-        oldConfigFile.delete()
+        if (save()) {
+            oldConfigFile.delete()
+        }
     }
 
     fun refresh() {
-        val soundDir = SimpleSoundboardClient.soundDir
+        val soundDir = SoundboardPlusClient.soundDir
         if (!soundDir.exists() || !soundDir.isDirectory) return
 
         // --- 1. Collect what actually exists on disk: category -> (fileName -> File) ---
@@ -151,10 +152,20 @@ object SoundboardConfig {
         save()
     }
 
-    fun createNewCategory(name: String) {
-        File(SimpleSoundboardClient.soundDir, name).mkdir()
-        data.categories.add(name)
+    fun createNewCategory(name: String): Boolean {
+        val categoryName = name.trim()
+        if (categoryName.isEmpty()) return false
+        // The name becomes a directory inside soundDir, so it must not be able to step out of it.
+        if (categoryName == "." || categoryName == "..") return false
+        if (categoryName.contains('/') || categoryName.contains('\\')) return false
+        if (categoryName in data.categories) return false
+
+        val dir = File(SoundboardPlusClient.soundDir, categoryName)
+        if (!dir.isDirectory && !dir.mkdirs()) return false
+
+        data.categories.add(categoryName)
         save()
+        return true
     }
 
     fun renameSound(id: Int, newName: String): Boolean {
@@ -176,7 +187,7 @@ object SoundboardConfig {
         val newCategory = category ?: "default"
         if (sound.category == newCategory || newCategory !in data.categories) return false
 
-        val catDir = if (newCategory != "default") File(SimpleSoundboardClient.soundDir, newCategory) else SimpleSoundboardClient.soundDir
+        val catDir = if (newCategory != "default") File(SoundboardPlusClient.soundDir, newCategory) else SoundboardPlusClient.soundDir
         val dstFile = File(catDir, "${sound.name}.mp3")
 
         if (!File(sound.filePath).renameTo(dstFile)) return false
@@ -191,7 +202,7 @@ object SoundboardConfig {
     fun deleteCategory(category: String) {
         if (!data.categories.remove(category)) return
         data.sounds.removeIf { it.category == category }
-        File(SimpleSoundboardClient.soundDir, category).deleteRecursively()
+        File(SoundboardPlusClient.soundDir, category).deleteRecursively()
         save()
     }
 

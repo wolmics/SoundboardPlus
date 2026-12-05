@@ -1,5 +1,6 @@
 package org.wolmics.soundboardplus
 
+import com.mojang.blaze3d.platform.InputConstants
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
@@ -12,18 +13,25 @@ import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import net.minecraft.resources.Identifier
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.wolmics.soundboardplus.config.SoundboardConfig
 import org.wolmics.soundboardplus.gui.SoundboardScreen
-import org.lwjgl.glfw.GLFW
 import org.wolmics.soundboardplus.util.KeyEventBus
 import org.wolmics.soundboardplus.util.ToastRenderer
+import org.wolmics.soundboardplus.voice.LocalVoiceBackend
+import org.wolmics.soundboardplus.voice.PlasmoVoiceBackend
+import org.wolmics.soundboardplus.voice.VoiceBackendRegistry
 import java.io.File
+import java.util.concurrent.CompletableFuture
 
-class SimpleSoundboardClient : ClientModInitializer {
+class SoundboardPlusClient : ClientModInitializer {
 
     companion object {
 
         const val MOD_ID = "soundboardplus"
+
+        private val logger: Logger = LoggerFactory.getLogger(MOD_ID)
 
         val KEY_CATEGORY: KeyMapping.Category = KeyMapping.Category.register(
             Identifier.fromNamespaceAndPath(MOD_ID, "main")
@@ -33,7 +41,6 @@ class SimpleSoundboardClient : ClientModInitializer {
         lateinit var PAUSE_PLAYBACK_KEY: KeyMapping
 
         val soundDir = File(FabricLoader.getInstance().gameDir.toFile(), "soundboard")
-        val modDir = File(FabricLoader.getInstance().gameDir.toFile(), "soundboard")
         val modDependencyDir = File(FabricLoader.getInstance().gameDir.toFile(), "soundboard-dependencies")
     }
 
@@ -41,14 +48,14 @@ class SimpleSoundboardClient : ClientModInitializer {
         OPEN_GUI_KEY = KeyMappingHelper.registerKeyMapping(
             KeyMapping(
                 "key.$MOD_ID.open",
-                GLFW.GLFW_KEY_J,
+                InputConstants.KEY_J,
                 KEY_CATEGORY
             )
         )
         PAUSE_PLAYBACK_KEY = KeyMappingHelper.registerKeyMapping(
             KeyMapping(
                 "key.$MOD_ID.pause",
-                GLFW.GLFW_KEY_H,
+                InputConstants.KEY_H,
                 KEY_CATEGORY
             )
         )
@@ -56,25 +63,49 @@ class SimpleSoundboardClient : ClientModInitializer {
         if (!soundDir.exists())
             soundDir.mkdirs()
 
-        if (!modDir.exists())
-            modDir.mkdirs()
-
         if (!modDependencyDir.exists())
             modDependencyDir.mkdirs()
 
         SoundboardConfig.load()
 
+        VoiceBackendRegistry.register(LocalVoiceBackend)
+        LocalVoiceBackend.start()
+
+        // Plasmo Voice is optional too. Only initialized when the mod is installed.
+        if (FabricLoader.getInstance().isModLoaded("plasmovoice")) {
+            try {
+                PlasmoVoiceBackend.install()
+            } catch (t: Throwable) {
+                System.err.println("[Soundboard+] Plasmo Voice support failed to load: ${t.message}")
+            }
+        }
+
+        if (SoundboardConfig.data.autoUpdateDependencies) {
+            logger.info("Scheduling the dependency update check")
+            CompletableFuture.runAsync {
+                try {
+                    YtDlpManager().autoUpdateDependencies()
+                } catch (t: Throwable) {
+                    logger.error("Dependency update check crashed", t)
+                }
+            }
+        } else {
+            logger.info("Dependency update check disabled in the config")
+        }
+
+        // Path 1: normal gameplay, no GUI open
         HudElementRegistry.attachElementBefore(
             VanillaHudElements.CHAT,
             Identifier.fromNamespaceAndPath(MOD_ID, "toast_hud")
         ) { graphics, _ -> ToastRenderer.extract(graphics) }
 
+        // Path 2: any GUI open, drawn after blur so it's unblurred and on top
         ScreenEvents.AFTER_INIT.register { _, screen, _, _ ->
             ScreenEvents.afterExtract(screen).register { _, graphics, mouseX, mouseY, _ ->
                 ToastRenderer.extract(graphics)
             }
 
-            ScreenMouseEvents.beforeMouseClick(screen).register { screen, mouseButtonEvent -> ToastRenderer.mouseClicked(mouseButtonEvent.x, mouseButtonEvent.y) }
+            ScreenMouseEvents.beforeMouseClick(screen).register {screen, mouseButtonEvent -> ToastRenderer.mouseClicked(mouseButtonEvent.x, mouseButtonEvent.y) }
         }
 
         ClientTickEvents.END_CLIENT_TICK.register { client: Minecraft ->
@@ -92,6 +123,7 @@ class SimpleSoundboardClient : ClientModInitializer {
         }
 
         ClientLifecycleEvents.CLIENT_STOPPING.register {
+            LocalVoiceBackend.stop()
             SoundboardConfig.save()
         }
     }
