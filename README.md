@@ -28,7 +28,7 @@ Works with **Simple Voice Chat**, **Plasmo Voice**, or neither. Without a voice 
 | Requirement | Notes |
 | --- | --- |
 | **Operating system** | Windows or Linux (macOS is not supported) |
-| **Minecraft** | 1.21.11 - 26.3 |
+| **Minecraft** | 1.21.11 - 26.4 |
 | **Fabric Loader** | 0.20.1 or newer |
 | **Fabric API** | Required |
 | **Fabric Language Kotlin** | Required |

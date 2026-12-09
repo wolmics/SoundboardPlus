@@ -76,7 +76,7 @@ class CategoryConfigOverlay(
         super.onHide()
     }
 
-    override fun renderContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    override fun renderContent(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
 
         graphics.text(
@@ -94,13 +94,13 @@ class CategoryConfigOverlay(
                 theme.textDisabled, false
             )
         }
-        categoryNameField.extractRenderState(graphics, mouseX, mouseY, delta)
+        categoryNameField.extractRenderState(graphics)
 
         error?.let {
             graphics.text(font, it, fieldX, fieldY + FIELD_H + 6, theme.danger, false)
         }
 
-        confirmButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
+        confirmButton.render(graphics, font, screenWidth, screenHeight)
     }
 
     override fun onMouseClicked(click: MouseButtonEvent, double: Boolean) {

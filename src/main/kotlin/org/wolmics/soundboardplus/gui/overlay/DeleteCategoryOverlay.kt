@@ -67,13 +67,13 @@ class DeleteCategoryOverlay(
         categoryName.setPosition(getMid(categoryName.message), y + 32)
     }
 
-    override fun renderContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
-        titleWidget.extractRenderState(graphics, mouseX, mouseY, delta)
-        categoryName.extractRenderState(graphics, mouseX, mouseY, delta)
-        warningWidget.extractRenderState(graphics, mouseX, mouseY, delta)
+    override fun renderContent(graphics: GuiGraphicsExtractor) {
+        titleWidget.extractRenderState(graphics)
+        categoryName.extractRenderState(graphics)
+        warningWidget.extractRenderState(graphics)
 
-        cancelButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
-        deleteButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
+        cancelButton.render(graphics, font, screenWidth, screenHeight)
+        deleteButton.render(graphics, font, screenWidth, screenHeight)
     }
 
     override fun onMouseClicked(click: MouseButtonEvent, double: Boolean) {

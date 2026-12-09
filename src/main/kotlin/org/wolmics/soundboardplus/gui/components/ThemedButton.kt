@@ -4,6 +4,7 @@ import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
+import org.wolmics.soundboardplus.gui.util.Hitbox
 import org.wolmics.soundboardplus.gui.theme.PanelRenderer
 import org.wolmics.soundboardplus.gui.theme.ThemeManager
 
@@ -68,8 +69,9 @@ class ThemedButton(
         y = newY
     }
 
-    fun isMouseOver(mouseX: Int, mouseY: Int): Boolean =
-        mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + height
+    val hitbox: Hitbox get() = Hitbox(x, y, width, height)
+
+    fun isMouseOver(mouseX: Int, mouseY: Int): Boolean = hitbox.contains(mouseX, mouseY)
 
     fun mouseClicked(click: MouseButtonEvent, doubled: Boolean): Boolean {
         if (!visible || !active) return false
@@ -80,15 +82,13 @@ class ThemedButton(
 
     fun render(
         graphics: GuiGraphicsExtractor,
-        mouseX: Int,
-        mouseY: Int,
         font: Font,
         screenWidth: Int = Int.MAX_VALUE / 2,
         screenHeight: Int = Int.MAX_VALUE / 2,
         drawTooltip: Boolean = true
     ) {
         if (!visible) return
-        isHovered = active && isMouseOver(mouseX, mouseY)
+        isHovered = active && hitbox.containsCursor(graphics)
 
         val theme = ThemeManager.current
         val bg: Int

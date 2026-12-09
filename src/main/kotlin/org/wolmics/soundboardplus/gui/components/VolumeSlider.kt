@@ -5,6 +5,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.components.AbstractSliderButton
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
+import org.wolmics.soundboardplus.gui.util.Hitbox
 import org.wolmics.soundboardplus.gui.theme.ColorUtil.withAlpha
 import org.wolmics.soundboardplus.gui.theme.PanelRenderer
 import org.wolmics.soundboardplus.gui.theme.ThemeManager
@@ -35,8 +36,7 @@ class VolumeSlider(
     }
 
     fun isOverTrack(mouseX: Int, mouseY: Int): Boolean =
-        mouseX >= this.x && mouseX < this.x + this.width &&
-                mouseY >= this.y && mouseY < this.y + this.height
+        Hitbox(this.x, this.y, this.width, this.height).contains(mouseX, mouseY)
 
     override fun onClick(click: MouseButtonEvent, double: Boolean) {
         dragging = true
@@ -48,15 +48,15 @@ class VolumeSlider(
         super.onRelease(click)
     }
 
-    override fun extractWidgetRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
-        if (!this.visible) return
+    override fun extractWidgetRenderState(graphics: GuiGraphicsExtractor) {
+        if (!this.isVisible) return
 
         val theme = ThemeManager.current
         val font = Minecraft.getInstance().font
 
+        // The label sits left of the track, but hovering either one shows the percentage.
         val hovered = this.active &&
-                mouseX >= this.x - labelW && mouseX < this.x + this.width &&
-                mouseY >= this.y && mouseY < this.y + this.height
+                Hitbox(this.x - labelW, this.y, labelW + this.width, this.height).containsCursor(graphics)
         val hot = hovered || dragging
 
         // Label (becomes the percentage while hovered / dragged)

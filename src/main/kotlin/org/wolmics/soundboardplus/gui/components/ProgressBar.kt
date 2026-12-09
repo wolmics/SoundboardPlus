@@ -36,7 +36,7 @@ class ProgressBar(
 
     init {
         if (!isEnabled) {
-            this.visible = false
+            this.isVisible = false
         } else {
             tick()
         }
@@ -98,7 +98,7 @@ class ProgressBar(
         super.onRelease(click)
     }
 
-    override fun extractWidgetRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    override fun extractWidgetRenderState(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
         val font = Minecraft.getInstance().font
 

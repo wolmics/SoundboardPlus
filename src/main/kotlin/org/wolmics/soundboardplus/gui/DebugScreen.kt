@@ -134,9 +134,9 @@ class DebugScreen(private val parent: Screen?) : Screen(Component.literal("Debug
         refreshVersions()
     }
 
-    override fun extractRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    override fun extractRenderState(graphics: GuiGraphicsExtractor) {
         for (panel in panels) drawPanelBackground(graphics, panel)
-        super.extractRenderState(graphics, mouseX, mouseY, delta)
+        super.extractRenderState(graphics)
     }
 
     private fun drawPanelBackground(graphics: GuiGraphicsExtractor, panel: Panel) {

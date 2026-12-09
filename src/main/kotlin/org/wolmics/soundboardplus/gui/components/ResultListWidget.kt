@@ -18,6 +18,7 @@ import org.wolmics.soundboardplus.config.SoundboardConfig
 import org.wolmics.soundboardplus.config.SoundData
 import org.wolmics.soundboardplus.gui.theme.ColorUtil.withAlpha
 import org.wolmics.soundboardplus.gui.theme.ThemeManager
+import org.wolmics.soundboardplus.gui.util.Hitbox
 import org.wolmics.soundboardplus.util.ToastRenderer
 
 class ResultListWidget(
@@ -113,7 +114,7 @@ class ResultListWidget(
             }
         }
 
-        override fun extractContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, hovered: Boolean, a: Float) {
+        override fun extractContent(graphics: GuiGraphicsExtractor, hovered: Boolean) {
             val theme = ThemeManager.current
             val isPlaying = SoundboardAudioSystem.isPlaying(sound)
 
@@ -153,7 +154,10 @@ class ResultListWidget(
 
             // Selected Row gets marked
             val selected = sound == getSelectedSound()
-            if (hovered && !selected)
+            // AbstractSelectionList tracks its hovered row from MouseHandler in update(), which knows
+            // nothing about the scrim. Requiring the extractor's cursor as well makes the row inert
+            // whenever the window is drawn inside extractWithoutMouse.
+            if (hovered && !selected && Hitbox(x, y, width, height).containsCursor(graphics))
                 graphics.fill(x, y + 1, x + width, y + height - 1, theme.hoverWash)
 
             // Selected File gets marked
@@ -195,8 +199,8 @@ class ResultListWidget(
                 }
             }
 
-            favBtn.render(graphics, mouseX, mouseY, font)
-            playBtn.render(graphics, mouseX, mouseY, font)
+            favBtn.render(graphics, font)
+            playBtn.render(graphics, font)
         }
 
         // Input

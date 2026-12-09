@@ -7,7 +7,6 @@ import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
 import org.wolmics.soundboardplus.gui.theme.PanelRenderer.drawPanel
-import org.wolmics.soundboardplus.gui.theme.ThemeManager
 
 abstract class ScreenOverlay(
     protected val ctx: OverlayContext,
@@ -44,12 +43,13 @@ abstract class ScreenOverlay(
         return x + overlayWidth / 2 - font.width(name) / 2
     }
 
-    fun render(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    // The dim scrim is not drawn here: the host screen paints one for all overlays, above the
+    // window and below every overlay card.
+    fun render(graphics: GuiGraphicsExtractor) {
         if (!isVisible) return
         layout()
-        renderDimOverlay(graphics)
         renderBackground(graphics)
-        renderContent(graphics, mouseX, mouseY, delta)
+        renderContent(graphics)
     }
 
     fun mouseClicked(click: MouseButtonEvent, double: Boolean): Boolean {
@@ -95,12 +95,8 @@ abstract class ScreenOverlay(
     protected open fun onMouseDragged(click: MouseButtonEvent, offsetX: Double, offsetY: Double) {}
     protected open fun onMouseReleased(click: MouseButtonEvent) {}
     protected open fun onKeyPressed(input: KeyEvent): Boolean = true
-    protected abstract fun renderContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float)
+    protected abstract fun renderContent(graphics: GuiGraphicsExtractor)
     protected open fun onCharTyped(input: CharacterEvent): Boolean = true
-
-    private fun renderDimOverlay(graphics: GuiGraphicsExtractor) {
-        graphics.fill(0, 0, screenWidth, screenHeight, ThemeManager.current.overlayDim)
-    }
 
     private fun renderBackground(graphics: GuiGraphicsExtractor) {
         drawPanel(graphics, x, y, x + overlayWidth, y + overlayHeight)

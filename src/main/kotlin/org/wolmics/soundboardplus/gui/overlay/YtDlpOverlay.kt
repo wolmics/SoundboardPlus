@@ -254,7 +254,7 @@ class YtDlpOverlay(ctx: OverlayContext, private val title: Component) :
 
     // ── Rendering ───────────────────────────────────────────────────────────────
 
-    override fun renderContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    override fun renderContent(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
         val fieldX = x + PAD
         val link = looksLikeLink(inputField.value.trim())
@@ -272,13 +272,13 @@ class YtDlpOverlay(ctx: OverlayContext, private val title: Component) :
         FlatField.drawBackground(graphics, fieldX, y + INPUT_ROW_Y, fieldW, FIELD_H, inputField.isFocused)
         val placeholder = if (expanded) "Paste a link, or search a title..." else "Link or search..."
         drawPlaceholder(graphics, inputField.value, placeholder, fieldX, y + INPUT_ROW_Y)
-        inputField.extractRenderState(graphics, mouseX, mouseY, delta)
+        inputField.extractRenderState(graphics)
 
-        renderResults(graphics, mouseX, mouseY)
+        renderResults(graphics)
 
-        closeButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight, drawTooltip = false)
-        folderButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight, drawTooltip = false)
-        actionButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight, drawTooltip = false)
+        closeButton.render(graphics, font, screenWidth, screenHeight, drawTooltip = false)
+        folderButton.render(graphics, font, screenWidth, screenHeight, drawTooltip = false)
+        actionButton.render(graphics, font, screenWidth, screenHeight, drawTooltip = false)
 
         // Hints last so nothing can paint over them
         closeButton.renderTooltip(graphics, font, screenWidth, screenHeight)
@@ -286,7 +286,7 @@ class YtDlpOverlay(ctx: OverlayContext, private val title: Component) :
         actionButton.renderTooltip(graphics, font, screenWidth, screenHeight)
     }
 
-    private fun renderResults(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
+    private fun renderResults(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
         val rowX = x + PAD
         val rowW = overlayWidth - PAD * 2
@@ -308,7 +308,7 @@ class YtDlpOverlay(ctx: OverlayContext, private val title: Component) :
             }
         }
 
-        val hoveredIndex = resultIndexAt(mouseX, mouseY)
+        val hoveredIndex = resultIndexAt(graphics.mouseX(), graphics.mouseY())
 
         results.take(MAX_RESULTS).forEachIndexed { index, result ->
             val rowY = firstRowY + index * RESULT_H

@@ -110,7 +110,7 @@ class ConfigOverlay(
 
     // ── Rendering ────────────────────────────────────────────────────────────────
 
-    override fun renderContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    override fun renderContent(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
 
         graphics.text(
@@ -121,22 +121,22 @@ class ConfigOverlay(
 
         for (row in rows) {
             graphics.text(font, row.label, x + PAD, row.labelY, theme.textPrimary, false)
-            row.button.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
+            row.button.render(graphics, font, screenWidth, screenHeight)
         }
 
         graphics.fill(x + PAD, y + 124, x + overlayWidth - PAD, y + 125, theme.panelBorder)
-        renderCredits(graphics, mouseX, mouseY)
+        renderCredits(graphics)
 
-        debugButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
-        doneButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
-        closeButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
+        debugButton.render(graphics, font, screenWidth, screenHeight)
+        doneButton.render(graphics, font, screenWidth, screenHeight)
+        closeButton.render(graphics, font, screenWidth, screenHeight)
     }
 
     private fun creditY() = y + 133
 
-    private fun renderCredits(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
+    private fun renderCredits(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
-        val color = if (isOverCredit(mouseX, mouseY, CREDIT, creditY())) theme.accent else theme.textSecondary
+        val color = if (isOverCredit(graphics.mouseX(), graphics.mouseY(), CREDIT, creditY())) theme.accent else theme.textSecondary
         graphics.text(font, CREDIT, x + PAD, creditY(), color, false)
     }
 

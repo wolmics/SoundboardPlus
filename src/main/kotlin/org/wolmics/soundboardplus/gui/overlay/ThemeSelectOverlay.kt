@@ -132,7 +132,7 @@ class ThemeSelectOverlay(ctx: OverlayContext) : ScreenOverlay(ctx, overlayWidth 
 
     // ── Rendering ────────────────────────────────────────────────────────────────
 
-    override fun renderContent(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    override fun renderContent(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
 
         graphics.text(
@@ -140,10 +140,10 @@ class ThemeSelectOverlay(ctx: OverlayContext) : ScreenOverlay(ctx, overlayWidth 
             x + PAD, y + 10, theme.textPrimary, false
         )
 
-        renderSlots(graphics, mouseX, mouseY)
+        renderSlots(graphics)
         graphics.fill(x + PAD, y + DIVIDER_TOP, x + overlayWidth - PAD, y + DIVIDER_TOP + 1, theme.buttonBorder)
 
-        val nameLabel = slotHint(mouseX, mouseY)
+        val nameLabel = slotHint(graphics.mouseX(), graphics.mouseY())
             ?: ThemeManager.activeSlot?.let { "Color ${it + 1}" }
             ?: "Custom"
         graphics.text(
@@ -153,11 +153,11 @@ class ThemeSelectOverlay(ctx: OverlayContext) : ScreenOverlay(ctx, overlayWidth 
         )
 
         renderPicker(graphics)
-        renderSidePanel(graphics, mouseX, mouseY, delta)
+        renderSidePanel(graphics)
         renderCornerSlider(graphics)
 
-        resetButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
-        doneButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
+        resetButton.render(graphics, font, screenWidth, screenHeight)
+        doneButton.render(graphics, font, screenWidth, screenHeight)
     }
 
     // ── Swatches ─────────────────────────────────────────────────────────────────
@@ -204,10 +204,10 @@ class ThemeSelectOverlay(ctx: OverlayContext) : ScreenOverlay(ctx, overlayWidth 
         return if (ThemeManager.savedSlots[index] == null) "Click to save" else "Right-click clears"
     }
 
-    private fun renderSlots(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
+    private fun renderSlots(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
         val slots = ThemeManager.savedSlots
-        val hoveredSlot = slotIndexAt(mouseX, mouseY)
+        val hoveredSlot = slotIndexAt(graphics.mouseX(), graphics.mouseY())
         val sy = swatchTop
 
         // Plus sign of the empty slots
@@ -290,7 +290,7 @@ class ThemeSelectOverlay(ctx: OverlayContext) : ScreenOverlay(ctx, overlayWidth 
         graphics.fill(hueX - 2, hy, hueX + HUE_W + 2, hy + 1, 0xFFFFFFFF.toInt())
     }
 
-    private fun renderSidePanel(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    private fun renderSidePanel(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
         val rgb = ColorUtil.hsvToRgb(hue, sat, brightness)
 
@@ -306,7 +306,7 @@ class ThemeSelectOverlay(ctx: OverlayContext) : ScreenOverlay(ctx, overlayWidth 
 
         FlatField.drawBackground(graphics, sideX, hexY, sideW, HEX_H, hexField.isFocused)
         if (hexError) PanelRenderer.drawOutline(graphics, sideX, hexY, sideW, HEX_H, theme.danger)
-        hexField.extractRenderState(graphics, mouseX, mouseY, delta)
+        hexField.extractRenderState(graphics)
     }
 
     // ── Corner rounding ─────────────────────────────────────────────────────────

@@ -4,6 +4,7 @@ import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.util.Util
 import org.wolmics.soundboardplus.config.SoundData
+import org.wolmics.soundboardplus.gui.util.Hitbox
 import org.wolmics.soundboardplus.gui.theme.ColorUtil.withAlpha
 import org.wolmics.soundboardplus.gui.theme.PanelRenderer
 import org.wolmics.soundboardplus.gui.theme.ThemeManager
@@ -90,7 +91,13 @@ class CategoryTabWidget(
     private fun labelOf(category: String) = category.replaceFirstChar { it.uppercase() }
     private fun tabWidth(label: String) = font.width(label) + TAB_PAD * 2
 
-    fun render(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, areaLeft: Int, areaRight: Int) {
+    fun render(graphics: GuiGraphicsExtractor, areaLeft: Int, areaRight: Int) {
+        // Read the cursor from the extractor, like every other 26.4 render path: it is the real
+        // position normally and -1 inside extractWithoutMouse, so hover and edge auto-scroll turn
+        // themselves off under an overlay without any caller having to say so.
+        val mouseX = graphics.mouseX()
+        val mouseY = graphics.mouseY()
+
         tabRects.clear()
         viewLeft = areaLeft
         viewRight = areaRight
@@ -269,9 +276,12 @@ class CategoryTabWidget(
         return moved
     }
 
-    // Clipped to only the visible part of Tabs
-    private fun isHovered(x: Int, w: Int, mouseX: Int, mouseY: Int): Boolean =
-        mouseY in barY until barY + barHeight && mouseX in maxOf(x, viewLeft) until minOf(x + w, viewRight)
+    // Clipped to only the visible part of the strip. Takes explicit coordinates because it is also
+    // asked about the drag ghost's position, not only the cursor.
+    private fun isHovered(x: Int, w: Int, mouseX: Int, mouseY: Int): Boolean {
+        val strip = Hitbox(viewLeft, barY, viewRight - viewLeft, barHeight)
+        return Hitbox(x, barY, w, barHeight).intersect(strip).contains(mouseX, mouseY)
+    }
 
     // Registers a tab's visible part, so tabs scrolled out of view never react to clicks.
     private fun registerTab(x: Int, w: Int, action: Action) {

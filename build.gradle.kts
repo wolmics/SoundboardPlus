@@ -2,8 +2,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    kotlin("jvm") version "2.4.21"
-    id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21"
+    kotlin("jvm") version "2.5.0"
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.5.0"
     id("net.fabricmc.fabric-loom") version "1.19-SNAPSHOT"
     id("maven-publish")
 }
@@ -116,7 +116,7 @@ tasks.withType<KotlinCompile>().configureEach {
 tasks.jar {
     // Local so the rename action captures data instead of the build script (configuration cache).
     val licenseSuffix = archivesBaseName
-    from("LICENSE") {
+    from("LICENSE.txt") {
         rename { "${it}_$licenseSuffix" }
     }
 }

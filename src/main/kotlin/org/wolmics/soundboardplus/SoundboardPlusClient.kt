@@ -97,11 +97,11 @@ class SoundboardPlusClient : ClientModInitializer {
         HudElementRegistry.attachElementBefore(
             VanillaHudElements.CHAT,
             Identifier.fromNamespaceAndPath(MOD_ID, "toast_hud")
-        ) { graphics, _ -> ToastRenderer.extract(graphics) }
+        ) { graphics -> ToastRenderer.extract(graphics) }
 
         // Path 2: any GUI open, drawn after blur so it's unblurred and on top
         ScreenEvents.AFTER_INIT.register { _, screen, _, _ ->
-            ScreenEvents.afterExtract(screen).register { _, graphics, mouseX, mouseY, _ ->
+            ScreenEvents.afterExtract(screen).register { _, graphics ->
                 ToastRenderer.extract(graphics)
             }
 

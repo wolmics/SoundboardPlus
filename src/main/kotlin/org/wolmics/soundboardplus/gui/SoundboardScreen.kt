@@ -22,6 +22,7 @@ import org.wolmics.soundboardplus.gui.components.ThemedButton
 import org.wolmics.soundboardplus.gui.overlay.CategoryConfigOverlay
 import org.wolmics.soundboardplus.gui.overlay.ConfigOverlay
 import org.wolmics.soundboardplus.gui.overlay.OverlayContext
+import org.wolmics.soundboardplus.gui.overlay.ScreenOverlay
 import org.wolmics.soundboardplus.gui.overlay.ThemeSelectOverlay
 import org.wolmics.soundboardplus.gui.overlay.YtDlpOverlay
 import org.wolmics.soundboardplus.gui.theme.ColorUtil.withAlpha
@@ -29,6 +30,7 @@ import org.wolmics.soundboardplus.gui.theme.FlatField
 import org.wolmics.soundboardplus.gui.theme.PanelRenderer.drawPanel
 import org.wolmics.soundboardplus.gui.theme.ThemeManager
 import org.wolmics.soundboardplus.gui.theme.WindowGeometry
+import org.wolmics.soundboardplus.gui.util.Hitbox
 import org.wolmics.soundboardplus.util.SoundboardSession
 import org.wolmics.soundboardplus.config.SoundData
 import org.wolmics.soundboardplus.gui.components.CategoryTabWidget
@@ -138,6 +140,10 @@ class SoundboardScreen(
     private lateinit var themeSelectOverlay: ThemeSelectOverlay
     private lateinit var configOverlay: ConfigOverlay
 
+    // All five overlays, in dispatch order. Every "is anything modal" check goes through this list
+    // instead of naming the overlays one by one.
+    private lateinit var overlays: List<ScreenOverlay>
+
     private var selectedSound: SoundData? = null
     private var selectedCategory: String? = null
     private var isBinding = false
@@ -219,6 +225,8 @@ class SoundboardScreen(
                 scanSounds()
             }
         )
+
+        overlays = listOf(configOverlay, categoryOverlay, downloadOverlay, deleteConfirmOverlay, themeSelectOverlay)
 
         buildLayout(rescan = true)
 
@@ -504,7 +512,7 @@ class SoundboardScreen(
         volumePanelY = row1Y - volumePanelH - 2
 
         volumeBackdrop = PopoverBackground(volumePanelX, volumePanelY, volumePanelW, volumePanelH)
-        volumeBackdrop.visible = volumePanelOpen
+        volumeBackdrop.isVisible = volumePanelOpen
         addRenderableWidget(volumeBackdrop)
 
         val volumeGroupW = volumePanelW - 16
@@ -515,7 +523,7 @@ class SoundboardScreen(
             Component.literal("Local"), SoundboardAudioSystem.localVolume,
             labelWidth = volumeLabelW
         ) { updateSelectedVolume(local = it) }
-        detailLocalSlider.visible = volumePanelOpen
+        detailLocalSlider.isVisible = volumePanelOpen
         detailLocalSlider.active = volumePanelOpen
         addRenderableWidget(detailLocalSlider)
 
@@ -524,7 +532,7 @@ class SoundboardScreen(
             Component.literal("Player"), SoundboardAudioSystem.playerVolume,
             labelWidth = volumeLabelW
         ) { updateSelectedVolume(player = it) }
-        detailPlayerSlider.visible = volumePanelOpen
+        detailPlayerSlider.isVisible = volumePanelOpen
         detailPlayerSlider.active = volumePanelOpen
         addRenderableWidget(detailPlayerSlider)
     }
@@ -534,10 +542,10 @@ class SoundboardScreen(
     private fun setVolumePanelOpen(open: Boolean) {
         volumePanelOpen = open
         volumeButton.toggled = open
-        volumeBackdrop.visible = open
-        detailLocalSlider.visible = open
+        volumeBackdrop.isVisible = open
+        detailLocalSlider.isVisible = open
         detailLocalSlider.active = open
-        detailPlayerSlider.visible = open
+        detailPlayerSlider.isVisible = open
         detailPlayerSlider.active = open
         if (!open) volumeDragSlider = null
     }
@@ -662,11 +670,7 @@ class SoundboardScreen(
             return true
         }
 
-        if (configOverlay.charTyped(input)) return true
-        if (categoryOverlay.charTyped(input)) return true
-        if (downloadOverlay.charTyped(input)) return true
-        if (deleteConfirmOverlay.charTyped(input)) return true
-        if (themeSelectOverlay.charTyped(input)) return true
+        if (anyOverlayVisible()) return dispatchToOverlays { it.charTyped(input) }
 
         if (isBinding && selectedSound != null) return true
 
@@ -682,13 +686,30 @@ class SoundboardScreen(
 
     // ── Rendering ───────────────────────────────────────────────────────────────
 
-    override fun extractRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    override fun extractRenderState(graphics: GuiGraphicsExtractor) {
         syncOverlayContext()
 
-        val overlayOpen = anyOverlayVisible()
-        val mx = if (overlayOpen) -1 else mouseX
-        val my = if (overlayOpen) -1 else mouseY
+        // While an overlay is open, nothing behind it may react to the mouse. extractWithoutMouse
+        // makes graphics.mouseX()/mouseY() report -1 for the duration of the block, which is how
+        // 26.4 pulls the whole window (widgets, buttons, tabs, grip) out of hover at once.
+        if (anyOverlayVisible()) {
+            graphics.extractWithoutMouse { extractWindow(graphics) }
+            // One scrim for all overlays: above the window, below every overlay card.
+            graphics.fill(0, 0, width, height, ThemeManager.current.overlayDim)
+        } else {
+            extractWindow(graphics)
+        }
 
+        for (overlay in overlays) overlay.render(graphics)
+
+        // Drag ghost
+        if (draggingSound != null) {
+            renderDragGhost(graphics, dragX, dragY)
+        }
+    }
+
+    // The window itself: card, title bar, widgets and buttons, drawn under any open overlay.
+    private fun extractWindow(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
 
         pauseButton.message = if (SoundboardAudioSystem.playbackActive()) Component.literal("⏸") else Component.literal("⏵")
@@ -697,8 +718,6 @@ class SoundboardScreen(
         // Window card (thin accent line along the top edge)
         drawPanel(graphics, panelX, panelY, panelX + panelWidth, panelY + panelHeight)
 
-        // Test: the same faint accent wash, but across the entire window instead of only the player
-        // strip. Painted right after the card and before any content, so everything sits on it.
         PanelRenderer.fillRounded(
             graphics,
             panelX + 1, panelY + 1, panelX + panelWidth - 1, panelY + panelHeight - 1,
@@ -762,29 +781,18 @@ class SoundboardScreen(
             )
         }
 
-        super.extractRenderState(graphics, mx, my, delta)
+        super.extractRenderState(graphics)
 
-        themedButtons.forEach { it.render(graphics, mx, my, font, width, height, drawTooltip = false) }
+        themedButtons.forEach { it.render(graphics, font, width, height, drawTooltip = false) }
 
-        categoryTabWidget.render(graphics, mx, my, tabAreaLeft, tabAreaRight)
+        categoryTabWidget.render(graphics, tabAreaLeft, tabAreaRight)
         progressBar.tick()
 
         renderNowPlaying(graphics)
-        renderResizeHandle(graphics, mx, my)
+        renderResizeHandle(graphics)
 
         // Tooltips last, so nothing in the window can paint over them
         themedButtons.forEach { it.renderTooltip(graphics, font, width, height) }
-
-        configOverlay.render(graphics, mouseX, mouseY, delta)
-        categoryOverlay.render(graphics, mouseX, mouseY, delta)
-        downloadOverlay.render(graphics, mouseX, mouseY, delta)
-        deleteConfirmOverlay.render(graphics, mouseX, mouseY, delta)
-        themeSelectOverlay.render(graphics, mouseX, mouseY, delta)
-
-        // Drag ghost
-        if (draggingSound != null) {
-            renderDragGhost(graphics, dragX, dragY)
-        }
     }
 
     private fun renderNowPlaying(graphics: GuiGraphicsExtractor) {
@@ -803,9 +811,9 @@ class SoundboardScreen(
         }
     }
 
-    private fun renderResizeHandle(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
+    private fun renderResizeHandle(graphics: GuiGraphicsExtractor) {
         val theme = ThemeManager.current
-        val hovering = resizing || isOverResizeHandle(mouseX, mouseY)
+        val hovering = resizing || resizeHandleBox.containsCursor(graphics)
         val grip = if (hovering) theme.accent else theme.buttonBorder
 
         val cx = panelX + panelWidth - 3
@@ -858,14 +866,16 @@ class SoundboardScreen(
     // ── Moving & resizing ───────────────────────────────────────────────────────
 
     private fun isOverTitleBar(mx: Int, my: Int): Boolean =
-        mx in panelX until (panelX + panelWidth) && my in panelY until (panelY + TITLE_H)
+        Hitbox(panelX, panelY, panelWidth, TITLE_H).contains(mx, my)
 
     private fun isOverSearchField(mx: Int, my: Int): Boolean =
-        mx in (panelX + PAD) until (panelX + PAD + searchW) && my in searchY until (searchY + FIELD_H)
+        Hitbox(panelX + PAD, searchY, searchW, FIELD_H).contains(mx, my)
 
-    private fun isOverResizeHandle(mx: Int, my: Int): Boolean =
-        mx in (panelX + panelWidth - RESIZE_HANDLE)..(panelX + panelWidth) &&
-                my in (panelY + panelHeight - RESIZE_HANDLE)..(panelY + panelHeight)
+    // The 10x10 grip in the bottom-right corner, shared by its hit test and its hover drawing.
+    private val resizeHandleBox get() =
+        Hitbox(panelX + panelWidth - RESIZE_HANDLE, panelY + panelHeight - RESIZE_HANDLE, RESIZE_HANDLE, RESIZE_HANDLE)
+
+    private fun isOverResizeHandle(mx: Int, my: Int): Boolean = resizeHandleBox.contains(mx, my)
 
     private fun maxAllowedWidth(): Int = (width - panelX - 10).coerceIn(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH)
     private fun maxAllowedListH(): Int = (height - panelY - chromeHeight - 10).coerceIn(MIN_LIST_H, MAX_LIST_H)
@@ -880,11 +890,8 @@ class SoundboardScreen(
     override fun mouseClicked(click: MouseButtonEvent, doubled: Boolean): Boolean {
         syncOverlayContext()
 
-        if (configOverlay.mouseClicked(click, doubled)) return true
-        if (categoryOverlay.mouseClicked(click, doubled)) return true
-        if (downloadOverlay.mouseClicked(click, doubled)) return true
-        if (deleteConfirmOverlay.mouseClicked(click, doubled)) return true
-        if (themeSelectOverlay.mouseClicked(click, doubled)) return true
+        // Modal: while an overlay is up it owns the click, whether or not it uses it.
+        if (anyOverlayVisible()) return dispatchToOverlays { it.mouseClicked(click, doubled) }
 
         val cx = click.x.toInt()
         val cy = click.y.toInt()
@@ -968,11 +975,7 @@ class SoundboardScreen(
     }
 
     override fun mouseDragged(click: MouseButtonEvent, offsetX: Double, offsetY: Double): Boolean {
-        if (configOverlay.mouseDragged(click, offsetX, offsetY)) return true
-        if (categoryOverlay.mouseDragged(click, offsetX, offsetY)) return true
-        if (downloadOverlay.mouseDragged(click, offsetX, offsetY)) return true
-        if (deleteConfirmOverlay.mouseDragged(click, offsetX, offsetY)) return true
-        if (themeSelectOverlay.mouseDragged(click, offsetX, offsetY)) return true
+        if (anyOverlayVisible()) return dispatchToOverlays { it.mouseDragged(click, offsetX, offsetY) }
 
         // Dragging a category tab around swaps it with its neighbours as it passes them.
         if (categoryTabWidget.isReordering) {
@@ -1034,11 +1037,7 @@ class SoundboardScreen(
     }
 
     override fun mouseReleased(click: MouseButtonEvent): Boolean {
-        if (configOverlay.mouseReleased(click)) return true
-        if (categoryOverlay.mouseReleased(click)) return true
-        if (downloadOverlay.mouseReleased(click)) return true
-        if (deleteConfirmOverlay.mouseReleased(click)) return true
-        if (themeSelectOverlay.mouseReleased(click)) return true
+        if (anyOverlayVisible()) return dispatchToOverlays { it.mouseReleased(click) }
 
         if (categoryTabWidget.isReordering) {
             if (categoryTabWidget.mouseReleased()) SoundboardConfig.save()
@@ -1083,14 +1082,19 @@ class SoundboardScreen(
         dragCandidate = null
     }
 
-    private fun anyOverlayVisible(): Boolean =
-        configOverlay.isVisible || categoryOverlay.isVisible || downloadOverlay.isVisible ||
-                deleteConfirmOverlay.isVisible || themeSelectOverlay.isVisible
+    private fun anyOverlayVisible(): Boolean = overlays.any { it.isVisible }
+
+    // Overlay input is modal: the visible overlay's answer is the whole answer, so a handler that
+    // declines an event cannot let it through to the window behind the scrim.
+    private fun dispatchToOverlays(handle: (ScreenOverlay) -> Boolean): Boolean = overlays.any(handle)
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
-        // The category strip takes the wheel when the cursor is over it; overlays keep it for
-        // themselves, and anything else falls through to the widget under the cursor.
-        if (!anyOverlayVisible() && categoryTabWidget.mouseScrolled(mouseX.toInt(), mouseY.toInt(), scrollY)) {
+        // While an overlay is up it owns the wheel: nothing behind the scrim scrolls.
+        if (anyOverlayVisible()) return true
+
+        // The category strip takes the wheel when the cursor is over it; anything else falls
+        // through to the widget under the cursor.
+        if (categoryTabWidget.mouseScrolled(mouseX.toInt(), mouseY.toInt(), scrollY)) {
             return true
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY)
@@ -1100,11 +1104,8 @@ class SoundboardScreen(
         // Stale swallow marker from a bind that produced no character event (F5, arrows, ...).
         swallowNextChar = false
 
-        if (configOverlay.keyPressed(input)) return true
-        if (categoryOverlay.keyPressed(input)) return true
-        if (downloadOverlay.keyPressed(input)) return true
-        if (deleteConfirmOverlay.keyPressed(input)) return true
-        if (themeSelectOverlay.keyPressed(input)) return true
+        // Modal: ESC closes the overlay itself, and no shortcut fires underneath it.
+        if (anyOverlayVisible()) return dispatchToOverlays { it.keyPressed(input) }
 
         if (volumePanelOpen && input.isEscape) {
             setVolumePanelOpen(false)
@@ -1177,11 +1178,7 @@ class SoundboardScreen(
         if (listener !== queryField
             && resultsList.renamingEntry() == null
             && !isBinding
-            && !configOverlay.isVisible
-            && !categoryOverlay.isVisible
-            && !downloadOverlay.isVisible
-            && !deleteConfirmOverlay.isVisible
-            && !themeSelectOverlay.isVisible
+            && !anyOverlayVisible()
         ) {
             Minecraft.getInstance().onTextInputFocusChange(queryField, true)
         }
@@ -1204,8 +1201,8 @@ private class PopoverBackground(
     x: Int, y: Int, width: Int, height: Int
 ) : AbstractWidget(x, y, width, height, Component.empty()) {
 
-    override fun extractWidgetRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
-        if (!this.visible) return
+    override fun extractWidgetRenderState(graphics: GuiGraphicsExtractor) {
+        if (!this.isVisible) return
         drawPanel(graphics, this.x, this.y, this.x + this.width, this.y + this.height)
     }
 

@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.network.chat.Component
+import org.wolmics.soundboardplus.gui.util.Hitbox
 import org.wolmics.soundboardplus.gui.theme.ThemeManager
 import kotlin.math.abs
 
@@ -139,11 +140,7 @@ object ToastRenderer {
 
     // Rendering
 
-    fun extract(
-        graphics: GuiGraphicsExtractor,
-        mouseX: Double = -1.0,
-        mouseY: Double = -1.0
-    ) {
+    fun extract(graphics: GuiGraphicsExtractor) {
         val now = System.currentTimeMillis()
         var deltaMs = now - lastFrameTimeMs
         lastFrameTimeMs = now
@@ -154,7 +151,7 @@ object ToastRenderer {
 
         val snapshot = synchronized(lock) { toasts.toList() }
         for (entry in snapshot) {
-            renderToast(graphics, entry, mouseX, mouseY)
+            renderToast(graphics, entry)
         }
     }
 
@@ -237,14 +234,14 @@ object ToastRenderer {
         return lines
     }
 
-    private fun renderToast(graphics: GuiGraphicsExtractor, entry: Entry, mouseX: Double, mouseY: Double) {
+    private fun renderToast(graphics: GuiGraphicsExtractor, entry: Entry) {
         val x = entry.animatedX?.toInt() ?: return
         val y = entry.animatedY?.toInt() ?: return
         val font = Minecraft.getInstance().font
 
         val theme = ThemeManager.current
 
-        val hovered = mouseX >= x && mouseX <= x + WIDTH && mouseY >= y && mouseY <= y + HEIGHT
+        val hovered = Hitbox(x, y, WIDTH, HEIGHT).containsCursor(graphics)
         val bgColor = if (hovered) lighten(theme.tooltipBg) else theme.tooltipBg
         val borderColor = if (hovered) lighten(theme.panelBorder) else theme.panelBorder
 
