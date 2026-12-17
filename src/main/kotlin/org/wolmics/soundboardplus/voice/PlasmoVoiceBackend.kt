@@ -87,16 +87,36 @@ class PlasmoVoiceBackend : VoiceBackend, AddonInitializer {
         // The mixer only converts when a server is configured for a lower rate.
         val frame = SoundboardAudioSystem.mixFrame(this, frameSamples, format.sampleRate.toInt()) ?: return
 
-        frame.local?.let { writeLocal(it) }
+        // Only mono local audio goes through the loopback. In stereo mode the local stereo mix
+        // is played by LocalVoiceBackend instead.
+        if (frame.localChannels == 1) writeLocal(frame.local)
 
-        val player = frame.player ?: return
+        val mono = frame.player ?: return
+        val stereo = frame.playerStereo
 
-        // Mono soundboard audio goes into every channel of the captured frame.
-        for (i in 0 until minOf(frameSamples, player.size)) {
-            for (channel in 0 until channels) {
-                val index = i * channels + channel
-                val mixed = samples[index] + player[i]
-                samples[index] = mixed.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        if (channels >= 2 && stereo != null) {
+            // Stereo capture: Plasmo uses a stereo encoder only when the server allows stereo
+            // and stereo capture is enabled on this client. Left and right go into channels 0 and 1.
+            val playerFrames = stereo.size / 2
+            for (i in 0 until minOf(frameSamples, playerFrames)) {
+                val base = i * channels
+                val left = samples[base] + stereo[i * 2]
+                val right = samples[base + 1] + stereo[i * 2 + 1]
+                samples[base] = left.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                samples[base + 1] = right.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                for (channel in 2 until channels) {
+                    val extra = samples[base + channel] + mono[i]
+                    samples[base + channel] = extra.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+            }
+        } else {
+            // Mono capture: the mono mix goes into every channel of the captured frame.
+            for (i in 0 until minOf(frameSamples, mono.size)) {
+                for (channel in 0 until channels) {
+                    val index = i * channels + channel
+                    val mixed = samples[index] + mono[i]
+                    samples[index] = mixed.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
             }
         }
     }

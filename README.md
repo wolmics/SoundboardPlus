@@ -123,6 +123,7 @@ Open settings with the **☰** button in the title bar, or through ModMenu.
 | **No overlapping sounds** | Off | A new sound stops whatever is currently playing |
 | **Show Progress Bar** | On | Shows the progress bar |
 | **Save Last Category & Page** | On | Reopens the category you last used |
+| **Stereo Playback** | On | Plays sounds in stereo for you. Plasmo Voice players hear stereo too when the server and client allow stereo capture. Simple Voice Chat players hear mono. |
 
 Open appearance with the **🎨** button. Pick one of seven accent presets or your own colour (colour picker or hex code), and set the corner radius from 0 to 12 px. Changes apply live.
 

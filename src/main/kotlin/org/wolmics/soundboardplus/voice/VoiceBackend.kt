@@ -25,7 +25,8 @@ interface VoiceBackend {
     // True when the user turned voice chat off entirely.
     fun isDisabled(): Boolean
 
-    // Optional: Different MP3 decoder through the voice chats own decoder
-    // Currently only used for Simple Voice Chat decoder
-    fun decodeMp3(file: File): ShortArray? = null
+    // Optional: Different MP3 decoder through the voice chats own decoder.
+    // Returns 48 kHz audio with [outputChannels] (1 = mono, 2 = stereo) samples per frame.
+    // Currently only used for Simple Voice Chat decoder.
+    fun decodeMp3(file: File, outputChannels: Int): ShortArray? = null
 }

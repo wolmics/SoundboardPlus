@@ -63,21 +63,25 @@ class SimpleVoiceChatBackend : VoiceBackend {
         val frame = SoundboardAudioSystem.mixFrame(this, SoundboardAudioSystem.FRAME_SIZE) ?: return
 
         frame.player?.let { event.mergeAudio(it) }
-        frame.local?.let { localChannel?.play(it) }
+        // Only mono local audio goes through Simple Voice Chat. In stereo mode the local
+        // stereo mix is played by LocalVoiceBackend instead.
+        if (frame.localChannels == 1) frame.local.let { localChannel?.play(it) }
     }
 
     // Fast path for short files: decode the whole MP3 with the voice chat's decoder.
-    override fun decodeMp3(file: File): ShortArray? {
+    override fun decodeMp3(file: File, outputChannels: Int): ShortArray? {
         val currentApi = api ?: return null
         return try {
             BufferedInputStream(Files.newInputStream(file.toPath())).use { stream ->
                 val decoder = currentApi.createMp3Decoder(stream) ?: return null
                 val raw = decoder.decode()
                 val format = decoder.audioFormat
-                val mono = toMono(raw, format.channels)
+                val sourceChannels = format.channels.coerceAtLeast(1)
+                val frames = raw.size / sourceChannels
+                val converted = convertChannels(raw, sourceChannels, outputChannels, frames)
                 val rate = format.sampleRate.toInt()
-                if (rate == SoundboardAudioSystem.SAMPLE_RATE) mono
-                else Resampler(rate, SoundboardAudioSystem.SAMPLE_RATE).process(mono)
+                if (rate == SoundboardAudioSystem.SAMPLE_RATE) converted
+                else ChannelResampler(rate, SoundboardAudioSystem.SAMPLE_RATE, outputChannels).process(converted)
             }
         } catch (e: Exception) {
             System.err.println("Error decoding ${file.name}: ${e.message}")
