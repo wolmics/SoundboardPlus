@@ -11,6 +11,7 @@ data class ConfigData(
     var playOnlyOne: Boolean = false,
     var showProgressBar: Boolean = true,
     var saveLastCategory: Boolean = true,
+    var stereoPlayback: Boolean = true,
 
     var selectedAudioDecoder: AudioDecoder = AudioDecoder.AUTOMATIC,
 
