@@ -7,6 +7,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
+import org.wolmics.soundboardplus.SoundboardAudioSystem
 import org.wolmics.soundboardplus.config.SoundboardConfig
 import org.wolmics.soundboardplus.gui.DebugScreen
 import org.wolmics.soundboardplus.gui.components.ButtonVariant
@@ -19,7 +20,7 @@ class ConfigOverlay(
     ctx: OverlayContext,
     private val parentScreen: Screen,
     private val onSettingsChanged: () -> Unit
-) : ScreenOverlay(ctx, overlayWidth = 300, overlayHeight = 176) {
+) : ScreenOverlay(ctx, overlayWidth = 300, overlayHeight = 198) {
 
     private companion object {
         const val PAD = 10
@@ -47,6 +48,7 @@ class ConfigOverlay(
         row(1, "No overlapping sounds", { SoundboardConfig.data.playOnlyOne }, { SoundboardConfig.data.playOnlyOne = it }),
         row(2, "Show Progress Bar", { SoundboardConfig.data.showProgressBar }, { SoundboardConfig.data.showProgressBar = it }),
         row(3, "Save Last Category", { SoundboardConfig.data.saveLastCategory }, { SoundboardConfig.data.saveLastCategory = it }),
+        row(4, "Stereo Playback", { SoundboardConfig.data.stereoPlayback }, { SoundboardAudioSystem.setStereoPlayback(it) }),
     )
 
     private val closeButton = ThemedButton(
@@ -124,7 +126,7 @@ class ConfigOverlay(
             row.button.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
         }
 
-        graphics.fill(x + PAD, y + 124, x + overlayWidth - PAD, y + 125, theme.panelBorder)
+        graphics.fill(x + PAD, y + 146, x + overlayWidth - PAD, y + 147, theme.panelBorder)
         renderCredits(graphics, mouseX, mouseY)
 
         debugButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
@@ -132,7 +134,7 @@ class ConfigOverlay(
         closeButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
     }
 
-    private fun creditY() = y + 133
+    private fun creditY() = y + 155
 
     private fun renderCredits(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
         val theme = ThemeManager.current

@@ -24,7 +24,6 @@ object LocalVoiceBackend : VoiceBackend {
 
     private const val POLL_MS = 20L
     private const val IDLE_RELEASE_MS = 2000L
-    private const val LINE_BUFFER_BYTES = SoundboardAudioSystem.SAMPLE_RATE / 5 * 2 // 200 ms of 16-bit mono
 
     @Volatile
     private var running = false
@@ -50,47 +49,64 @@ object LocalVoiceBackend : VoiceBackend {
         }
     }
 
-    // Pulls frames only while this backend owns playback.
+    // Pulls frames while this backend owns playback. In stereo mode a voice chat owns the mix
+    // clock and sends the stereo local frames here, so this loop writes them to the stereo line.
     private fun loop() {
         var line: SourceDataLine? = null
+        var lineChannels = 0
         var idleMs = 0L
         try {
             while (running) {
                 if (!isInWorld()) {
                     line?.let { closeLine(it) }
                     line = null
+                    lineChannels = 0
                     idleMs = 0L
                     Thread.sleep(POLL_MS)
                     continue
                 }
 
-                if (!SoundboardAudioSystem.ownsAudio(this) || SoundboardAudioSystem.activeSoundsEmpty()) {
-                    if (line != null) {
-                        idleMs += POLL_MS
-                        if (idleMs >= IDLE_RELEASE_MS) {
-                            closeLine(line)
-                            line = null
-                            idleMs = 0L
-                        }
+                val channels = SoundboardAudioSystem.localChannels()
+                val direct = SoundboardAudioSystem.ownsAudio(this)
+                val routed = SoundboardAudioSystem.localReceivesVoiceFrames()
+
+                if (!direct && !routed) {
+                    idleMs = idleOrClose(line, idleMs)
+                    if (idleMs == 0L) {
+                        line = null
+                        lineChannels = 0
+                    }
+                    Thread.sleep(POLL_MS)
+                    continue
+                }
+
+                val samples = if (!direct && routed) {
+                    SoundboardAudioSystem.pollLocalFrame()
+                } else {
+                    SoundboardAudioSystem.mixFrame(this, SoundboardAudioSystem.FRAME_SIZE)?.local
+                }
+
+                if (samples == null) {
+                    idleMs = idleOrClose(line, idleMs)
+                    if (idleMs == 0L) {
+                        line = null
+                        lineChannels = 0
                     }
                     Thread.sleep(POLL_MS)
                     continue
                 }
 
                 idleMs = 0L
-                if (line == null) {
-                    line = openLine()
+                if (line == null || lineChannels != channels) {
+                    line?.let { closeLine(it) }
+                    line = openLine(channels)
+                    lineChannels = if (line != null) channels else 0
                     if (line == null) {
                         Thread.sleep(500)
                         continue
                     }
                 }
 
-                val samples = SoundboardAudioSystem.mixFrame(this, SoundboardAudioSystem.FRAME_SIZE)?.local
-                if (samples == null) {
-                    Thread.sleep(POLL_MS)
-                    continue
-                }
                 // Blocks until the device takes the frame, which paces the loop for us.
                 val bytes = toBytes(samples)
                 line.write(bytes, 0, bytes.size)
@@ -102,18 +118,30 @@ object LocalVoiceBackend : VoiceBackend {
         }
     }
 
-    // javax.sound.sampled takes bytes, not shorts: little-endian 16-bit mono, matching the format
-    // requested in openLine().
+    // Counts idle time and releases the line after a while. Returns 0 after closing it.
+    private fun idleOrClose(line: SourceDataLine?, idleMs: Long): Long {
+        if (line == null) return 0L
+        val next = idleMs + POLL_MS
+        if (next >= IDLE_RELEASE_MS) {
+            closeLine(line)
+            return 0L
+        }
+        return next
+    }
+
+    // javax.sound.sampled takes bytes, not shorts: little-endian 16-bit samples, interleaved when
+    // the line has two channels, matching the format requested in openLine().
     private fun toBytes(samples: ShortArray): ByteArray {
         val buffer = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         buffer.asShortBuffer().put(samples)
         return buffer.array()
     }
 
-    private fun openLine(): SourceDataLine? = try {
-        val format = AudioFormat(SoundboardAudioSystem.SAMPLE_RATE.toFloat(), 16, 1, true, false)
+    private fun openLine(channels: Int): SourceDataLine? = try {
+        val format = AudioFormat(SoundboardAudioSystem.SAMPLE_RATE.toFloat(), 16, channels, true, false)
+        val bufferBytes = SoundboardAudioSystem.SAMPLE_RATE / 5 * 2 * channels // 200 ms
         val line = AudioSystem.getSourceDataLine(format)
-        line.open(format, LINE_BUFFER_BYTES)
+        line.open(format, bufferBytes)
         line.start()
         line
     } catch (t: Throwable) {
