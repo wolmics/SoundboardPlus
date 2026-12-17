@@ -7,10 +7,10 @@ import org.wolmics.soundboardplus.config.SoundData
 import org.wolmics.soundboardplus.config.SoundboardConfig
 import org.wolmics.soundboardplus.util.SoundboardSession
 import org.wolmics.soundboardplus.util.ToastRenderer
-import org.wolmics.soundboardplus.voice.Resampler
+import org.wolmics.soundboardplus.voice.ChannelResampler
 import org.wolmics.soundboardplus.voice.VoiceBackend
 import org.wolmics.soundboardplus.voice.VoiceBackendRegistry
-import org.wolmics.soundboardplus.voice.toMono
+import org.wolmics.soundboardplus.voice.convertChannels
 import java.io.BufferedInputStream
 import java.io.File
 import java.nio.file.Files
@@ -35,8 +35,14 @@ object SoundboardAudioSystem {
 
     // Converts the 48 kHz mix to the voice chat's rate. Only a Plasmo Voice server configured for a
     // lower sample rate needs this; it stays null at 48 kHz.
-    private var outputResampler: Resampler? = null
+    private var outputResampler: ChannelResampler? = null
     private var outputRate = SAMPLE_RATE
+    private var outputChannels = 1
+
+    // Stereo local frames from the active voice chat's mix clock, waiting for LocalVoiceBackend.
+    private val localFrames = ArrayDeque<ShortArray>()
+    private val localFrameLock = Any()
+    private const val MAX_QUEUED_LOCAL_FRAMES = 4
 
     // Backends mix at these values; local playback and Simple Voice Chat both use 20 ms frames.
     const val FRAME_SIZE = 960
@@ -48,14 +54,30 @@ object SoundboardAudioSystem {
     var localVolume: Float = SoundboardConfig.data.localVolume
     var playbackPaused: Boolean = false
 
-    // One mixed frame handed to a voice backend. [player] is what other players receive (null when
-    // the backend cannot reach anyone, e.g. the local-only fallback); [local] is always played on
-    // this machine, either through the voice mod's own local channel or the local output line.
-    class Frame(val player: ShortArray?, val local: ShortArray?)
+    // One mixed frame handed to a voice backend. [player] is the mono mix other players receive
+    // (null when the backend cannot reach anyone, e.g. the local-only fallback); [playerStereo] is
+    // the interleaved stereo mix, only present in stereo mode; [local] is played on this machine,
+    // either through the voice mod's own local channel (mono) or the local output line.
+    class Frame(
+        val player: ShortArray?,
+        val playerStereo: ShortArray?,
+        val local: ShortArray,
+        val localChannels: Int
+    )
 
     fun setAudioDecoder(audioDecoder: AudioDecoder) {
         stopAll()
         this.audioDecoder = audioDecoder
+    }
+
+    // Number of channels for new playback: 2 when the stereo setting is on, otherwise 1 (mono).
+    fun localChannels(): Int = if (SoundboardConfig.data.stereoPlayback) 2 else 1
+
+    // Switching layout stops all sounds, because the channel count changes mid-stream otherwise.
+    fun setStereoPlayback(enabled: Boolean) {
+        if (SoundboardConfig.data.stereoPlayback == enabled) return
+        stopAll()
+        SoundboardConfig.data.stereoPlayback = enabled
     }
 
     fun getAudioDecoder(): AudioDecoder {
@@ -102,21 +124,66 @@ object SoundboardAudioSystem {
         if (!playbackActive()) return null
 
         val count = frameSamples.coerceIn(1, SAMPLE_RATE) // hard cap of one second per frame
-        val resampler = resamplerFor(sampleRate)
+        val channels = localChannels()
+        val resampler = resamplerFor(sampleRate, channels)
 
-        // Exactly as many 48 kHz samples as `count` output samples consume, so the soundboard
+        // Exactly as many 48 kHz frames as `count` output frames consume, so the soundboard
         // advances at real time and nothing piles up between frames.
-        val sourceCount = resampler?.inputFor(count) ?: count
+        val sourceFrames = resampler?.inputFor(count) ?: count
 
-        val mixed = IntArray(sourceCount)
+        val mixed = IntArray(sourceFrames * channels)
         if (!mixSource(mixed)) return null
 
-        val mono = ShortArray(sourceCount) {
+        val master = ShortArray(mixed.size) {
             mixed[it].coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
-        val frame = resampler?.process(mono) ?: mono
-        val player = if (backend.routesToPlayers) scale(frame, playerVolume) else null
-        return Frame(player, scale(frame, localVolume))
+
+        if (channels == 1) {
+            val atRate = resampler?.process(master) ?: master
+            val player = if (backend.routesToPlayers) scale(atRate, playerVolume) else null
+            return Frame(player, null, scale(atRate, localVolume), 1)
+        }
+
+        // Stereo: the local output line always gets the 48 kHz stereo mix. A voice chat that plays
+        // to other players owns the mix clock, and LocalVoiceBackend writes the frames offered here.
+        val local = scale(master, localVolume)
+        if (!backend.routesToPlayers) return Frame(null, null, local, 2)
+
+        val atRate = resampler?.process(master) ?: master
+        val stereoPlayer = scale(atRate, playerVolume)
+        val monoPlayer = scale(downmix(atRate), playerVolume)
+        offerLocalFrame(local)
+        return Frame(monoPlayer, stereoPlayer, local, 2)
+    }
+
+    // True while a voice chat drives the mix clock and stereo local frames must go through
+    // LocalVoiceBackend. With stereo off, the voice chat's own local channel plays the local audio.
+    fun localReceivesVoiceFrames(): Boolean {
+        if (localChannels() != 2) return false
+        val active = VoiceBackendRegistry.active() ?: return false
+        return active.routesToPlayers && System.nanoTime() - lastVoiceFrameNanos <= VOICE_STALL_NANOS
+    }
+
+    fun pollLocalFrame(): ShortArray? = synchronized(localFrameLock) {
+        if (localFrames.isEmpty()) null else localFrames.removeFirst()
+    }
+
+    private fun offerLocalFrame(samples: ShortArray) {
+        synchronized(localFrameLock) {
+            while (localFrames.size >= MAX_QUEUED_LOCAL_FRAMES) localFrames.removeFirst()
+            localFrames.addLast(samples)
+        }
+    }
+
+    private fun clearLocalFrames() {
+        synchronized(localFrameLock) { localFrames.clear() }
+    }
+
+    private fun downmix(samples: ShortArray): ShortArray {
+        val frames = samples.size / 2
+        return ShortArray(frames) { i ->
+            ((samples[i * 2].toInt() + samples[i * 2 + 1].toInt()) / 2).toShort()
+        }
     }
 
     fun ownsAudio(backend: VoiceBackend): Boolean {
@@ -126,13 +193,14 @@ object SoundboardAudioSystem {
             System.nanoTime() - lastVoiceFrameNanos > VOICE_STALL_NANOS
     }
 
-    private fun resamplerFor(rate: Int): Resampler? {
+    private fun resamplerFor(rate: Int, channels: Int): ChannelResampler? {
         if (rate <= 0 || rate == SAMPLE_RATE) return null
         var resampler = outputResampler
-        if (resampler == null || outputRate != rate) {
-            resampler = Resampler(SAMPLE_RATE, rate)
+        if (resampler == null || outputRate != rate || outputChannels != channels) {
+            resampler = ChannelResampler(SAMPLE_RATE, rate, channels)
             outputResampler = resampler
             outputRate = rate
+            outputChannels = channels
         }
         return resampler
     }
@@ -220,7 +288,8 @@ object SoundboardAudioSystem {
 
         if (activeSounds.isEmpty()) resetResamplers()
 
-        val sound = PlayingSound(soundData)
+        val channels = localChannels()
+        val sound = PlayingSound(soundData, channels)
         activeSounds.add(sound)
 
         soundData.playCount++
@@ -232,7 +301,7 @@ object SoundboardAudioSystem {
                 if (audioDecoder == AudioDecoder.JLAYER || (audioDecoder == AudioDecoder.AUTOMATIC && shouldStream(file))) {
                     sound.streamLoop(file)
                 } else {
-                    val pcm = decodeViaBackend(file)
+                    val pcm = decodeViaBackend(file, channels)
                     if (pcm != null && pcm.isNotEmpty()) sound.setSamples(pcm)
                     else sound.streamLoop(file)
                 }
@@ -271,9 +340,9 @@ object SoundboardAudioSystem {
         }
 
     // Asks any registered backend for a fast decode; null means "use JLayer instead".
-    private fun decodeViaBackend(file: File): ShortArray? =
+    private fun decodeViaBackend(file: File, channels: Int): ShortArray? =
         VoiceBackendRegistry.all().firstNotNullOfOrNull { backend ->
-            runCatching { backend.decodeMp3(file) }.getOrNull()
+            runCatching { backend.decodeMp3(file, channels) }.getOrNull()
         }
 
     fun isPlaying(sound: SoundData): Boolean =
@@ -290,12 +359,14 @@ object SoundboardAudioSystem {
     fun stopAll() {
         activeSounds.forEach { it.stop() }
         activeSounds.clear()
+        clearLocalFrames()
         resetResamplers()
     }
 
     private fun stopAndClear() {
         activeSounds.forEach { it.stop() }
         activeSounds.clear()
+        clearLocalFrames()
     }
 
     // PlayingSound: represents one active sound.
@@ -303,17 +374,20 @@ object SoundboardAudioSystem {
     // Short files: the full PCM array is stored in `samples`, read by a cursor.
     // Long files:  a background decode thread fills a ring buffer; the mixer
     //              reads it in bulk via mixInto().
-    private class PlayingSound(val sound: SoundData) {
+    private class PlayingSound(val sound: SoundData, private val channels: Int) {
         val id = sound.id
 
         // Short-file state
         private var samples: ShortArray = ShortArray(0)
         private var cursor = 0
 
-        // Ring buffer with power-of-two capacity for fast index masking.
-        private val ringCapacity = nextPow2(STREAM_BUFFER_SAMPLES + FRAME_SIZE * 2)
+        // Ring buffer with power-of-two capacity for fast index masking. Holds interleaved
+        // samples, so stereo needs twice as much room.
+        private val ringCapacity = nextPow2((STREAM_BUFFER_SAMPLES + FRAME_SIZE * 2) * channels)
         private val ring = ShortArray(ringCapacity)
         private val ringMask = ringCapacity - 1
+        private val frameBytes = FRAME_SIZE * channels
+        private val secondBytes = SAMPLE_RATE * channels
 
         // Logical heads in range 0..2*ringCapacity to distinguish full vs empty.
         // writeHead: decode thread only. readHead: audio thread only.
@@ -334,7 +408,7 @@ object SoundboardAudioSystem {
         private var sourceSampleRate = 44100
         private var sourceChannels   = 2
 
-        private var resampler: Resampler? = null
+        private var resampler: ChannelResampler? = null
 
         private var isStreaming = false
 
@@ -393,7 +467,8 @@ object SoundboardAudioSystem {
                     sourceSampleRate = firstHeader.frequency()
                     sourceChannels = if (firstHeader.mode() == Header.SINGLE_CHANNEL) 1 else 2
                     val resampleRatio = sourceSampleRate.toDouble() / SAMPLE_RATE
-                    resampler = if (sourceSampleRate == SAMPLE_RATE) null else Resampler(sourceSampleRate, SAMPLE_RATE)
+                    resampler = if (sourceSampleRate == SAMPLE_RATE) null
+                        else ChannelResampler(sourceSampleRate, SAMPLE_RATE, channels)
 
                     // total_ms() accounts for ID3 tag overhead and gives an accurate duration.
                     val durationMs = firstHeader.total_ms(file.length().toInt())
@@ -423,7 +498,7 @@ object SoundboardAudioSystem {
                         bitstream.closeFrame()
                     }
 
-                    if (playbackState == PlaybackState.LOADING && ringReadable() >= FRAME_SIZE) {
+                    if (playbackState == PlaybackState.LOADING && ringReadable() >= frameBytes) {
                         playbackState = PlaybackState.PLAYING
                     }
 
@@ -432,9 +507,9 @@ object SoundboardAudioSystem {
                         if (playbackState == PlaybackState.STOPPED) return
                         if (pendingSeekSample >= 0L) return
 
-                        if (ringWritable() < SAMPLE_RATE) {
+                        if (ringWritable() < secondBytes) {
                             streamLock.withLock {
-                                while (ringWritable() < SAMPLE_RATE &&
+                                while (ringWritable() < secondBytes &&
                                     playbackState != PlaybackState.STOPPED &&
                                     pendingSeekSample < 0L
                                 ) {
@@ -449,7 +524,7 @@ object SoundboardAudioSystem {
                         pushPcmOutput(output, sourceChannels)
                         bitstream.closeFrame()
 
-                        if (playbackState == PlaybackState.LOADING && ringReadable() >= FRAME_SIZE) {
+                        if (playbackState == PlaybackState.LOADING && ringReadable() >= frameBytes) {
                             playbackState = PlaybackState.PLAYING
                         }
                     }
@@ -467,16 +542,15 @@ object SoundboardAudioSystem {
             }
         }
 
-        // Converts a decoded JLayer SampleBuffer to mono 48 kHz and writes it to the ring.
-        // trimStart skips that many source samples from the front (used for seek landing frames).
-        private fun pushPcmOutput(output: SampleBuffer, channels: Int, trimStart: Int = 0) {
-            val mono = toMono(output.buffer, channels, output.bufferLength)
+        // Converts a decoded JLayer SampleBuffer to the playback layout (mono or stereo) at 48 kHz
+        // and writes it to the ring. trimStart skips that many source frames from the front
+        // (used for seek landing frames).
+        private fun pushPcmOutput(output: SampleBuffer, sourceChannels: Int, trimStart: Int = 0) {
+            val frames = output.bufferLength / sourceChannels
+            val converted = convertChannels(output.buffer, sourceChannels, channels, frames, trimStart)
+            if (converted.isEmpty()) return
 
-            val safeTrim = trimStart.coerceIn(0, mono.size)
-            if (safeTrim >= mono.size) return
-
-            val trimmed = if (safeTrim > 0) mono.copyOfRange(safeTrim, mono.size) else mono
-            val resampled = resampler?.process(trimmed) ?: trimmed
+            val resampled = resampler?.process(converted) ?: converted
             if (resampled.isEmpty()) return
 
             var written = 0
@@ -504,14 +578,15 @@ object SoundboardAudioSystem {
         // Wakes the decode thread once the ring has room for another second, which is exactly what
         // it waits for. Called once per mixed frame, not once per sample.
         private fun signalSpace() {
-            if (ringWritable() >= SAMPLE_RATE && streamLock.tryLock()) {
+            if (ringWritable() >= secondBytes && streamLock.tryLock()) {
                 try { bufferHasSpace.signal() } finally { streamLock.unlock() }
             }
         }
 
-        // Total sample count. Streams use the total_ms() estimate until the exact length is measured.
+        // Total frame count (48 kHz frames; one frame is 1 mono or 2 stereo samples).
+        // Streams use the total_ms() estimate until the exact length is measured.
         val totalSamples: Int get() = when {
-            !isStreaming -> samples.size
+            !isStreaming -> samples.size / channels
             exactTotalSamples > 0 -> exactTotalSamples
             else -> estimatedTotalSamples
         }
@@ -539,7 +614,7 @@ object SoundboardAudioSystem {
                     r++
                 }
                 readHead = r and (ringCapacity * 2 - 1)
-                samplesConsumed += n
+                samplesConsumed += n / channels
                 signalSpace()
             } else {
                 val n = min(acc.size, samples.size - cursor)
@@ -552,7 +627,8 @@ object SoundboardAudioSystem {
         // request, and sets state to LOADING so the mixer stays silent until the buffer refills.
         fun seekTo(fraction: Double) {
             if (!isStreaming) {
-                cursor = (fraction * samples.size).toInt().coerceIn(0, samples.size)
+                val frames = samples.size / channels
+                cursor = (fraction * frames).toInt().coerceIn(0, frames) * channels
                 return
             }
             val total = totalSamples
