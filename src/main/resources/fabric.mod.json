@@ -30,7 +30,7 @@
     "fabricloader": ">=${loader_version}",
     "fabric-language-kotlin": ">=${kotlin_loader_version}",
     "fabric-api": "*",
-    "minecraft": "${minecraft_version}"
+    "minecraft": "${minecraft_version_range}"
   },
   "suggests": {
     "voicechat": ">=${voicechat_api_version}",

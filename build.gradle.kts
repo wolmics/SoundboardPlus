@@ -4,7 +4,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 plugins {
     kotlin("jvm") version "2.5.0"
     id("org.jetbrains.kotlin.plugin.serialization") version "2.5.0"
-    id("net.fabricmc.fabric-loom") version "1.19-SNAPSHOT"
+    id("net.fabricmc.fabric-loom") version "1.20.2"
     id("maven-publish")
 }
 
@@ -59,7 +59,7 @@ dependencies {
     // classes are reached through the "voicechat" entrypoint and the Plasmo Voice classes through a
     // mod-loaded guard, so neither is ever resolved when that voice chat is absent.
     implementation("de.maxhenkel.voicechat:voicechat-api:${project.property("voicechat_api_version")}")
-    implementation("de.maxhenkel.voicechat:voicechat-api:${project.property("voicechat_api_version")}:fabric-stub")
+    runtimeOnly("de.maxhenkel.voicechat:voicechat-api:${project.property("voicechat_api_version")}:fabric-stub")
 
     compileOnly("su.plo.voice.api:client:${project.property("plasmovoice_api_version")}")
 
@@ -88,6 +88,7 @@ tasks.processResources {
     val tokens = mapOf(
         "version" to modVersion,
         "minecraft_version" to project.property("minecraft_version") as String,
+        "minecraft_version_range" to project.property("minecraft_version_range") as String,
         "loader_version" to project.property("loader_version") as String,
         "kotlin_loader_version" to project.property("kotlin_loader_version") as String,
         "voicechat_api_version" to project.property("voicechat_api_version") as String,
@@ -96,6 +97,7 @@ tasks.processResources {
 
     inputs.property("version", modVersion)
     inputs.property("minecraft_version", tokens.getValue("minecraft_version"))
+    inputs.property("minecraft_version_range", tokens.getValue("minecraft_version_range"))
     inputs.property("loader_version", tokens.getValue("loader_version"))
     filteringCharset = "UTF-8"
 
