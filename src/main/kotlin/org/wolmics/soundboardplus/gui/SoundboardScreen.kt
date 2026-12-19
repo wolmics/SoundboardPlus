@@ -962,6 +962,7 @@ class SoundboardScreen(
                 }
                 return true
             }
+            CategoryTabWidget.Action.Handled -> return true
             null -> {}
         }
 

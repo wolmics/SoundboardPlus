@@ -19,6 +19,10 @@ private const val DRAG_VALID_TEXT = 0xFFE8FFF0.toInt()
 private const val TAB_PAD = 7   // horizontal padding inside each tab
 private const val TAB_GAP = 2
 
+// Left/right strip arrows, shown only when the tabs do not fit on one row
+private const val ARROW_W = 14
+private const val ARROW_GAP = 2
+
 // Wheel scrolling: distance per wheel notch
 private const val SCROLL_PIXELS_PER_NOTCH = 34f
 
@@ -46,6 +50,8 @@ class CategoryTabWidget(
     sealed interface Action {
         data class SelectCategory(val category: String?) : Action
         object AddCategory : Action
+        // The strip handled the click itself (e.g. a scroll arrow).
+        object Handled : Action
     }
 
     var scrollOffset: Float
@@ -86,6 +92,12 @@ class CategoryTabWidget(
     private var viewLeft = 0
     private var viewRight = 0
 
+    // Arrow hitboxes and availability, recorded on every render.
+    private var leftArrowBox = Hitbox(0, 0, 0, 0)
+    private var rightArrowBox = Hitbox(0, 0, 0, 0)
+    private var leftArrowEnabled = false
+    private var rightArrowEnabled = false
+
     private val textY get() = barY + (barHeight - 8) / 2
 
     private fun labelOf(category: String) = category.replaceFirstChar { it.uppercase() }
@@ -99,8 +111,6 @@ class CategoryTabWidget(
         val mouseY = graphics.mouseY()
 
         tabRects.clear()
-        viewLeft = areaLeft
-        viewRight = areaRight
 
         val defs = buildList {
             add(TabDef("All", Action.SelectCategory(null)))
@@ -116,14 +126,22 @@ class CategoryTabWidget(
         val tabWidths = defs.map { tabWidth(it.label) }
         val totalContentWidth = tabWidths.sum() + (defs.size - 1) * TAB_GAP
 
+        // Reserve room for both arrows only when the tabs overflow the full strip width.
+        val fullWidth = areaRight - areaLeft
+        val needsArrows = totalContentWidth > fullWidth
+        val arrowInset = if (needsArrows) ARROW_W + ARROW_GAP else 0
+        viewLeft = areaLeft + arrowInset
+        viewRight = areaRight - arrowInset
+        val viewportWidth = (viewRight - viewLeft).coerceAtLeast(1)
+
         // How far the strip can travel before its last tab sits flush against the right edge
-        maxScroll = (totalContentWidth - (areaRight - areaLeft)).coerceAtLeast(0).toFloat()
+        maxScroll = (totalContentWidth - viewportWidth).coerceAtLeast(0).toFloat()
         targetScroll = targetScroll.coerceIn(0f, maxScroll)
         scroll = scroll.coerceIn(0f, maxScroll)
         val elapsed = animateScroll(mouseX)
 
         val scrollable = maxScroll > 0f
-        if (scrollable) graphics.enableScissor(areaLeft, barY, areaRight, barY + barHeight)
+        if (scrollable) graphics.enableScissor(viewLeft, barY, viewRight, barY + barHeight)
 
         // Tabs that disappeared (deleted category) don't need a stored position any more.
         animatedX.keys.retainAll(defs.mapTo(mutableSetOf()) { it.action })
@@ -132,7 +150,7 @@ class CategoryTabWidget(
         // The dragged tab is drawn after the loop, so it floats above the ones sliding under it.
         var draggedDef: TabDef? = null
 
-        val originX = areaLeft - scroll
+        val originX = viewLeft - scroll
         var targetX = 0f
 
         for ((index, def) in defs.withIndex()) {
@@ -159,6 +177,43 @@ class CategoryTabWidget(
         }
 
         if (scrollable) graphics.disableScissor()
+
+        leftArrowBox = if (needsArrows) Hitbox(areaLeft, barY, ARROW_W, barHeight) else Hitbox(0, 0, 0, 0)
+        rightArrowBox = if (needsArrows) Hitbox(areaRight - ARROW_W, barY, ARROW_W, barHeight) else Hitbox(0, 0, 0, 0)
+        leftArrowEnabled = needsArrows && scroll > 0.5f
+        rightArrowEnabled = needsArrows && scroll < maxScroll - 0.5f
+
+        if (needsArrows) {
+            drawArrow(graphics, areaLeft, "◀", leftArrowEnabled, mouseX, mouseY)
+            drawArrow(graphics, areaRight - ARROW_W, "▶", rightArrowEnabled, mouseX, mouseY)
+        }
+    }
+
+    private fun drawArrow(
+        graphics: GuiGraphicsExtractor,
+        x: Int,
+        label: String,
+        enabled: Boolean,
+        mouseX: Int,
+        mouseY: Int
+    ) {
+        val theme = ThemeManager.current
+        val hovered = enabled && Hitbox(x, barY, ARROW_W, barHeight).contains(mouseX, mouseY)
+        if (hovered) {
+            PanelRenderer.fillRounded(graphics, x, barY + 1, x + ARROW_W, barY + barHeight - 1, theme.hoverWash)
+        }
+        val color = when {
+            !enabled -> theme.textDisabled
+            hovered -> theme.textPrimary
+            else -> theme.textSecondary
+        }
+        val tx = x + (ARROW_W - font.width(label)) / 2
+        graphics.text(font, label, tx, textY, color, false)
+    }
+
+    private fun scrollPage(direction: Int) {
+        val page = (viewRight - viewLeft).toFloat().coerceAtLeast(1f)
+        targetScroll = (targetScroll + direction * page).coerceIn(0f, maxScroll)
     }
 
     fun mouseScrolled(mouseX: Int, mouseY: Int, verticalAmount: Double): Boolean {
@@ -212,7 +267,17 @@ class CategoryTabWidget(
         if (y !in barY until barY + barHeight) null
         else tabRects.firstOrNull { x in it.x until it.x + it.w }
 
-    fun mouseClicked(x: Int, y: Int): Action? = tabAt(x, y)?.action
+    fun mouseClicked(x: Int, y: Int): Action? {
+        if (leftArrowBox.contains(x, y)) {
+            if (leftArrowEnabled) scrollPage(-1)
+            return Action.Handled
+        }
+        if (rightArrowBox.contains(x, y)) {
+            if (rightArrowEnabled) scrollPage(1)
+            return Action.Handled
+        }
+        return tabAt(x, y)?.action
+    }
 
     // The "All" tab or a category tab under the cursor (never the "+" adder).
     fun categoryTabAt(x: Int, y: Int): Action.SelectCategory? = tabAt(x, y)?.action as? Action.SelectCategory
