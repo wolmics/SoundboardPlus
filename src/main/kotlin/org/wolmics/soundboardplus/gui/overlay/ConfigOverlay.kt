@@ -20,13 +20,17 @@ class ConfigOverlay(
     ctx: OverlayContext,
     private val parentScreen: Screen,
     private val onSettingsChanged: () -> Unit
-) : ScreenOverlay(ctx, overlayWidth = 300, overlayHeight = 198) {
+) : ScreenOverlay(ctx, overlayWidth = 300, overlayHeight = OVERLAY_HEIGHT) {
 
     private companion object {
         const val PAD = 10
         const val ROW_H = 16
-        const val ROW_STEP = 22
-        const val ROWS_TOP = 34
+        const val ROW_STEP = 20
+        const val ROWS_TOP = 30
+        const val OVERLAY_HEIGHT = 206
+        // Eight pixels below the last row, then the credit nine pixels below the divider.
+        const val DIVIDER_Y = ROWS_TOP + 5 * ROW_STEP + ROW_H + 8
+        const val CREDIT_Y = DIVIDER_Y + 9
         const val TOGGLE_W = 44
         const val BUTTON_W = 56
         const val BUTTON_H = 16
@@ -49,6 +53,7 @@ class ConfigOverlay(
         row(2, "Show Progress Bar", { SoundboardConfig.data.showProgressBar }, { SoundboardConfig.data.showProgressBar = it }),
         row(3, "Save Last Category", { SoundboardConfig.data.saveLastCategory }, { SoundboardConfig.data.saveLastCategory = it }),
         row(4, "Stereo Playback", { SoundboardConfig.data.stereoPlayback }, { SoundboardAudioSystem.setStereoPlayback(it) }),
+        row(5, "HUD Widget", { SoundboardConfig.data.showRadioWidget }, { SoundboardConfig.data.showRadioWidget = it }),
     )
 
     private val closeButton = ThemedButton(
@@ -126,7 +131,7 @@ class ConfigOverlay(
             row.button.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
         }
 
-        graphics.fill(x + PAD, y + 146, x + overlayWidth - PAD, y + 147, theme.panelBorder)
+        graphics.fill(x + PAD, y + DIVIDER_Y, x + overlayWidth - PAD, y + DIVIDER_Y + 1, theme.panelBorder)
         renderCredits(graphics, mouseX, mouseY)
 
         debugButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
@@ -134,7 +139,7 @@ class ConfigOverlay(
         closeButton.render(graphics, mouseX, mouseY, font, screenWidth, screenHeight)
     }
 
-    private fun creditY() = y + 155
+    private fun creditY() = y + CREDIT_Y
 
     private fun renderCredits(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
         val theme = ThemeManager.current
