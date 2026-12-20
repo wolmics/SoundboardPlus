@@ -15,16 +15,20 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.math.exp
 import kotlin.math.min
+import kotlin.math.sqrt
 
 object SoundboardAudioSystem {
 
     private var audioDecoder = SoundboardConfig.data.selectedAudioDecoder
 
     private val activeSounds = ConcurrentLinkedQueue<PlayingSound>()
+    private val finishedSounds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
 
     // When the active voice chat last asked for a frame. A voice chat that stops asking (no working
     // microphone, microphone locked) would otherwise leave the soundboard silent; local playback
@@ -53,6 +57,32 @@ object SoundboardAudioSystem {
     var playerVolume: Float = SoundboardConfig.data.playerVolume
     var localVolume: Float = SoundboardConfig.data.localVolume
     var playbackPaused: Boolean = false
+
+    // Smoothed loudness of each equalizer band (0..1), used by the HUD widget.
+    // Bands from low to high: bass, low-mid, high-mid, treble.
+    const val EQUALIZER_BANDS = 4
+    @Volatile private var bandLevels = FloatArray(EQUALIZER_BANDS)
+    @Volatile private var outputLevelAtNanos = 0L
+
+    // Past band levels with their time, so the HUD can show the level from a moment ago.
+    private class LevelSample(val atNanos: Long, val levels: FloatArray)
+    private val levelHistory = ArrayDeque<LevelSample>()
+    @Volatile private var newestLevelNanos = 0L
+    private const val LEVEL_HISTORY_NANOS = 2_000_000_000L
+    private const val LEVEL_GAP_NANOS = 200_000_000L
+    private const val LEVEL_STOP_NANOS = 400_000_000L
+
+    // One-pole filter strengths at 48 kHz for 250 Hz, 1 kHz and 4 kHz.
+    private val FILTER_LOW = 1f - exp(-2.0 * Math.PI * 250.0 / SAMPLE_RATE).toFloat()
+    private val FILTER_MID = 1f - exp(-2.0 * Math.PI * 1000.0 / SAMPLE_RATE).toFloat()
+    private val FILTER_HIGH = 1f - exp(-2.0 * Math.PI * 4000.0 / SAMPLE_RATE).toFloat()
+    // Higher bands hold less energy, so they get more gain to show up in the widget.
+    private val BAND_GAIN = floatArrayOf(1.2f, 1.8f, 2.6f, 3.6f)
+
+    // Filter state for the band split. Audio thread only.
+    private var filterLow = 0f
+    private var filterMid = 0f
+    private var filterHigh = 0f
 
     // One mixed frame handed to a voice backend. [player] is the mono mix other players receive
     // (null when the backend cannot reach anyone, e.g. the local-only fallback); [playerStereo] is
@@ -103,6 +133,12 @@ object SoundboardAudioSystem {
         activeSounds.filter { it.playbackState != PlaybackState.STOPPED }
             .takeIf { it.size == 1 }?.first()?.sound?.id
 
+    // Distinct sounds that are loaded or playing, in the order they were started.
+    fun playingSounds(): List<SoundData> =
+        activeSounds.filter { it.playbackState != PlaybackState.STOPPED }
+            .map { it.sound }
+            .distinctBy { it.id }
+
     // Loop is session state, not part of the sound, so it can be set while nothing is playing and
     // still applies the next time the sound starts. It is forgotten when the game closes.
     fun getSoundRepeat(id: Int): Boolean = SoundboardSession.isLooping(id)
@@ -137,6 +173,7 @@ object SoundboardAudioSystem {
         val master = ShortArray(mixed.size) {
             mixed[it].coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
+        updateLevel(master, channels)
 
         if (channels == 1) {
             val atRate = resampler?.process(master) ?: master
@@ -214,6 +251,7 @@ object SoundboardAudioSystem {
             if (sound.playbackState == PlaybackState.LOADING) continue
             if (sound.isFinished) {
                 if (!sound.repeat || sound.playbackState == PlaybackState.STOPPED) {
+                    if (!sound.repeat) finishedSounds.add(sound.id)
                     sound.stop()
                     iterator.remove()
                     continue
@@ -231,6 +269,92 @@ object SoundboardAudioSystem {
     @Synchronized
     private fun resetResamplers() {
         outputResampler?.reset()
+    }
+
+    // Loudness of one equalizer band (0..1) from the latest audio. It fades to zero when no new
+    // audio arrives, for example while paused or after playback stops.
+    fun audioLevel(band: Int): Float {
+        val age = System.nanoTime() - outputLevelAtNanos
+        if (age > LEVEL_STOP_NANOS) return 0f
+        val levels = bandLevels
+        return levels[band.coerceIn(0, levels.size - 1)] * (1f - age.toFloat() / LEVEL_STOP_NANOS)
+    }
+
+    // Delay (ms) added by the mod's playback path, used by the HUD so the bars match the sound.
+    // Local-only playback fills the 200 ms output line. Stereo with a voice chat driving the
+    // mix waits about one 20 ms frame (poll plus line). Mono Simple Voice Chat uses its default
+    // 5-frame (100 ms) output buffer. Mono Plasmo Voice uses the ~40 ms start buffer of its
+    // loopback source (device refresh + 20 ms jitter margin). Other backends have no known buffer.
+    fun hudDelayMs(): Int {
+        val active = VoiceBackendRegistry.active() ?: return 200
+        val voiceDrives = active.routesToPlayers &&
+            System.nanoTime() - lastVoiceFrameNanos <= VOICE_STALL_NANOS
+        if (!voiceDrives) return 200
+        if (localChannels() == 2) return 20
+        return when (active.id) {
+            "voicechat" -> 100
+            "plasmo" -> 40
+            else -> 0
+        }
+    }
+
+    // Loudness of all bands from [delayMs] ago, so the HUD follows the audio that is heard now
+    // and not the audio that was just mixed. Returns zeros when no audio arrived at that time.
+    fun delayedBandLevels(delayMs: Int): FloatArray {
+        if (delayMs <= 0) return FloatArray(EQUALIZER_BANDS) { audioLevel(it) }
+        val now = System.nanoTime()
+        if (now - newestLevelNanos > LEVEL_STOP_NANOS) return FloatArray(EQUALIZER_BANDS)
+        val target = now - delayMs * 1_000_000L
+        val sample = synchronized(levelHistory) {
+            levelHistory.lastOrNull { it.atNanos <= target }
+        } ?: return FloatArray(EQUALIZER_BANDS)
+        if (target - sample.atNanos > LEVEL_GAP_NANOS) return FloatArray(EQUALIZER_BANDS)
+        return sample.levels
+    }
+
+    // True once for each sound that reached its natural end. Cleared when a sound is stopped.
+    fun consumeFinished(id: Int): Boolean = finishedSounds.remove(id)
+
+    // Splits the mixed audio into 4 frequency bands with simple one-pole filters and stores the
+    // loudness of each band, so the bars follow the sound and not only its total volume.
+    private fun updateLevel(master: ShortArray, channels: Int) {
+        val frames = master.size / channels
+        if (frames == 0) return
+        val sums = DoubleArray(EQUALIZER_BANDS)
+        for (f in 0 until frames) {
+            var x = 0f
+            for (c in 0 until channels) x += master[f * channels + c] / 32768f
+            x /= channels
+            filterLow += (x - filterLow) * FILTER_LOW
+            filterMid += (x - filterMid) * FILTER_MID
+            filterHigh += (x - filterHigh) * FILTER_HIGH
+            val bass = filterLow
+            val lowMid = filterMid - filterLow
+            val highMid = filterHigh - filterMid
+            val treble = x - filterHigh
+            sums[0] += bass * bass
+            sums[1] += lowMid * lowMid
+            sums[2] += highMid * highMid
+            sums[3] += treble * treble
+        }
+        val next = FloatArray(EQUALIZER_BANDS)
+        for (i in 0 until EQUALIZER_BANDS) {
+            val rms = sqrt(sums[i] / frames)
+            val target = sqrt(rms * BAND_GAIN[i] * localVolume * 7.0).coerceIn(0.0, 1.0).toFloat()
+            val previous = audioLevel(i)
+            val rate = if (target > previous) 0.7f else 0.3f
+            next[i] = previous + (target - previous) * rate
+        }
+        bandLevels = next
+        val now = System.nanoTime()
+        outputLevelAtNanos = now
+        newestLevelNanos = now
+        synchronized(levelHistory) {
+            levelHistory.addLast(LevelSample(now, next))
+            while (levelHistory.isNotEmpty() && now - levelHistory.first().atNanos > LEVEL_HISTORY_NANOS) {
+                levelHistory.removeFirst()
+            }
+        }
     }
 
     private fun scale(samples: ShortArray, volume: Float): ShortArray {
@@ -287,6 +411,7 @@ object SoundboardAudioSystem {
         }
 
         if (activeSounds.isEmpty()) resetResamplers()
+        finishedSounds.remove(soundData.id)
 
         val channels = localChannels()
         val sound = PlayingSound(soundData, channels)
@@ -354,11 +479,13 @@ object SoundboardAudioSystem {
     fun stop(sound: SoundData) {
         activeSounds.filter { it.sound == sound }.forEach { it.stop() }
         activeSounds.removeIf { it.sound == sound }
+        finishedSounds.remove(sound.id)
     }
 
     fun stopAll() {
         activeSounds.forEach { it.stop() }
         activeSounds.clear()
+        finishedSounds.clear()
         clearLocalFrames()
         resetResamplers()
     }
@@ -366,6 +493,7 @@ object SoundboardAudioSystem {
     private fun stopAndClear() {
         activeSounds.forEach { it.stop() }
         activeSounds.clear()
+        finishedSounds.clear()
         clearLocalFrames()
     }
 

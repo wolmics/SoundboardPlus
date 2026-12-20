@@ -10,6 +10,7 @@ data class ConfigData(
     var playWhileMuted: Boolean = true,
     var playOnlyOne: Boolean = false,
     var showProgressBar: Boolean = true,
+    var showRadioWidget: Boolean = true,
     var saveLastCategory: Boolean = true,
     var stereoPlayback: Boolean = true,
 
@@ -28,5 +29,9 @@ data class ConfigData(
     var autoUpdateDependencies: Boolean = true,
 
     // Last window geometry of the soundboard card. null = never saved (opens centered, default size).
-    var window: WindowGeometry? = null
+    var window: WindowGeometry? = null,
+
+    // Top-left corner of the HUD widget. null = default bottom-right spot.
+    var radioWidgetX: Int? = null,
+    var radioWidgetY: Int? = null
 )

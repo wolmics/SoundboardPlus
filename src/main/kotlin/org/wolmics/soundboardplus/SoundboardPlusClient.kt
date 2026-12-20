@@ -10,6 +10,7 @@ import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
 import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.MinecraftClient
+import net.minecraft.client.gui.screen.ChatScreen
 import net.minecraft.client.option.KeyBinding
 import net.minecraft.util.Identifier
 import org.lwjgl.glfw.GLFW
@@ -18,6 +19,7 @@ import org.slf4j.LoggerFactory
 import org.wolmics.soundboardplus.config.SoundboardConfig
 import org.wolmics.soundboardplus.gui.SoundboardScreen
 import org.wolmics.soundboardplus.util.KeyEventBus
+import org.wolmics.soundboardplus.util.RadioHud
 import org.wolmics.soundboardplus.util.ToastRenderer
 import org.wolmics.soundboardplus.voice.LocalVoiceBackend
 import org.wolmics.soundboardplus.voice.PlasmoVoiceBackend
@@ -99,6 +101,12 @@ class SoundboardPlusClient : ClientModInitializer {
             Identifier.of(MOD_ID, "toast_hud")
         ) { context, _ -> ToastRenderer.render(context) }
 
+        // Small HUD overlay: drawn with the HUD, so menus blur it like the hotbar and chat.
+        HudElementRegistry.attachElementBefore(
+            VanillaHudElements.CHAT,
+            Identifier.of(MOD_ID, "radio_hud")
+        ) { context, _ -> RadioHud.render(context) }
+
         // Path 2: any GUI open, drawn after blur so it's unblurred and on top
         ScreenEvents.AFTER_INIT.register { _, screen, _, _ ->
             ScreenEvents.afterRender(screen).register { _, context, mouseX, mouseY, _ ->
@@ -106,10 +114,26 @@ class SoundboardPlusClient : ClientModInitializer {
             }
 
             ScreenMouseEvents.beforeMouseClick(screen).register {screen, mouseButtonEvent -> ToastRenderer.mouseClicked(mouseButtonEvent.x(), mouseButtonEvent.y()) }
+
+            // Drag and click the HUD widget in the chat window only. Other screens ignore the mouse for it.
+            if (screen is ChatScreen) {
+                ScreenMouseEvents.allowMouseClick(screen).register { s, click ->
+                    !RadioHud.onMouseClick(click.x().toInt(), click.y().toInt(), s.width, s.height)
+                }
+                ScreenMouseEvents.allowMouseDrag(screen).register { s, click, _, _ ->
+                    !RadioHud.onMouseDrag(click.x().toInt(), click.y().toInt(), s.width, s.height)
+                }
+                ScreenMouseEvents.allowMouseRelease(screen).register { _, _ ->
+                    !RadioHud.onMouseRelease()
+                }
+                ScreenEvents.remove(screen).register { RadioHud.onMouseRelease() }
+            }
         }
 
         ClientTickEvents.END_CLIENT_TICK.register { client: MinecraftClient ->
             if (client.player == null) return@register
+
+            RadioHud.tick()
 
             if (OPEN_GUI_KEY.wasPressed()) {
                 client.setScreen(SoundboardScreen())
