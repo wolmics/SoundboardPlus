@@ -10,7 +10,7 @@ data class ConfigData(
     var playWhileMuted: Boolean = true,
     var playOnlyOne: Boolean = false,
     var showProgressBar: Boolean = true,
-    var showRadioWidget: Boolean = true,
+    var showRadioWidget: Boolean = false,
     var saveLastCategory: Boolean = true,
     var stereoPlayback: Boolean = true,
 
