@@ -930,7 +930,7 @@ class SoundboardScreen(
         }
 
         // Anywhere else on the title bar grabs the window
-        if (click.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT && isOverTitleBar(cx, cy)) {
+        if (isOverTitleBar(cx, cy)) {
             movingWindow = true
             moveOffsetX = cx - panelX
             moveOffsetY = cy - panelY
