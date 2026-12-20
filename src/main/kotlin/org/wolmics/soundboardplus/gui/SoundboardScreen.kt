@@ -31,6 +31,7 @@ import org.wolmics.soundboardplus.gui.theme.PanelRenderer.drawPanel
 import org.wolmics.soundboardplus.gui.theme.ThemeManager
 import org.wolmics.soundboardplus.gui.theme.WindowGeometry
 import org.wolmics.soundboardplus.gui.util.Hitbox
+import org.wolmics.soundboardplus.util.RadioHud
 import org.wolmics.soundboardplus.util.SoundboardSession
 import org.wolmics.soundboardplus.config.SoundData
 import org.wolmics.soundboardplus.gui.components.CategoryTabWidget
@@ -70,7 +71,7 @@ class SoundboardScreen(
         private const val ROW_GAP = 2
     }
 
-    // The progress bar can be toggled in the settings overlay at runtime, so this is not constant.
+    // These can be toggled in the settings overlay at runtime, so they are not constants.
     private var showProgress = SoundboardConfig.data.showProgressBar
 
     // Two rows only (the volume sliders are a popover)
@@ -387,6 +388,7 @@ class SoundboardScreen(
 
         sortButton = ThemedButton(sortX, searchY, sortW, FIELD_H, Component.literal(sortingMethod.label + " ▾")) { btn ->
             sortingMethod = sortingMethod.next()
+            SoundboardSession.setSortingMethod(sortingMethod)
             btn.message = Component.literal(sortingMethod.label + " ▾")
             btn.tooltip = buildSortTooltip()
             scanSounds(refreshFromDisk = false)
@@ -449,7 +451,11 @@ class SoundboardScreen(
         themedButtons += stopAllButton
 
         pauseButton = ThemedButton(transportX + sideBtnW + transportGap, btnY, playBtnW, btnH, Component.literal("⏵"), ButtonVariant.ACCENT) {
-            SoundboardAudioSystem.playbackPaused = !SoundboardAudioSystem.playbackPaused
+            if (SoundboardAudioSystem.activeSoundsEmpty()) {
+                RadioHud.startRadio()
+            } else {
+                SoundboardAudioSystem.playbackPaused = !SoundboardAudioSystem.playbackPaused
+            }
         }
         themedButtons += pauseButton
 
@@ -570,6 +576,8 @@ class SoundboardScreen(
         if (selectedCategory != null && selectedCategory !in SoundboardConfig.data.categories) {
             selectedCategory = null
         }
+        // The radio widget plays the category that is selected here.
+        RadioHud.category = selectedCategory
 
         val query = queryField.value.trim().lowercase()
         results = buildSoundList(query)
